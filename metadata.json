@@ -1,0 +1,6 @@
+{
+  "name": "LINKO",
+  "description": "Minimalist end-to-end encrypted messaging, calls, 24-hour statuses, and instant QR connect.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

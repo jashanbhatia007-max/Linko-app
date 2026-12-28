@@ -1,0 +1,232 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public LINKO identity card without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Authenticated user UID" },
+        "handle": { "type": "string", "description": "Globally unique lowercase @username without @" },
+        "linkoId": { "type": "string", "description": "Auto-generated LNK-XXXX-XXXX identifier" },
+        "displayName": { "type": "string", "description": "Display name" },
+        "bio": { "type": "string", "description": "Short bio" },
+        "avatarColor": { "type": "string", "description": "Hex accent color" },
+        "avatarBase64": { "type": "string", "description": "Optional compressed profile photo" },
+        "contactUids": { "type": "array", "description": "Bounded contact UIDs for status visibility" },
+        "readReceiptsEnabled": { "type": "boolean" },
+        "typingIndicatorsEnabled": { "type": "boolean" },
+        "defaultTtl": { "type": "integer", "description": "Default packet TTL (3, 5, or 8)" },
+        "fcmToken": { "type": "string", "description": "Optional FCM token for future background push wake-up" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["uid", "handle", "linkoId", "displayName", "avatarColor", "readReceiptsEnabled", "typingIndicatorsEnabled", "defaultTtl", "createdAt", "updatedAt"]
+    },
+    "HandleIndex": {
+      "title": "HandleIndex",
+      "description": "Exact-handle global lookup document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "handle": { "type": "string" },
+        "linkoId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "avatarColor": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "handle", "linkoId", "displayName", "avatarColor", "updatedAt"]
+    },
+    "LinkoIdIndex": {
+      "title": "LinkoIdIndex",
+      "description": "Exact-LNK-ID global lookup document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "linkoId": { "type": "string" },
+        "handle": { "type": "string" },
+        "displayName": { "type": "string" },
+        "avatarColor": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "linkoId", "handle", "displayName", "avatarColor", "updatedAt"]
+    },
+    "PublicKey": {
+      "title": "PublicKey",
+      "description": "ECDH P-256 public key JWK (exact-UID get only, list disabled).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "kty": { "type": "string", "enum": ["EC"] },
+        "crv": { "type": "string", "enum": ["P-256"] },
+        "x": { "type": "string" },
+        "y": { "type": "string" },
+        "algorithm": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "kty", "crv", "x", "y", "algorithm", "updatedAt"]
+    },
+    "RecoveryKey": {
+      "title": "RecoveryKey",
+      "description": "SHA-256 hash index of user secret backup key (never raw key).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "keyHash": { "type": "string" },
+        "handle": { "type": "string" },
+        "linkoId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "avatarColor": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "keyHash", "handle", "linkoId", "displayName", "avatarColor", "updatedAt"]
+    },
+    "RecoveryProof": {
+      "title": "RecoveryProof",
+      "description": "Write-only proof hash for account recovery verification.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "proofHash": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "proofHash", "updatedAt"]
+    },
+    "RecoveryTransfer": {
+      "title": "RecoveryTransfer",
+      "description": "Write-only cryptographic transfer claim verified server-side.",
+      "type": "object",
+      "properties": {
+        "oldUid": { "type": "string" },
+        "newUid": { "type": "string" },
+        "claimKeyHash": { "type": "string" },
+        "proofHash": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["oldUid", "newUid", "claimKeyHash", "proofHash", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "1-on-1 direct or group chat metadata with generic E2EE previews.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["direct", "group"] },
+        "memberUids": { "type": "array" },
+        "adminUids": { "type": "array" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "accentColor": { "type": "string" },
+        "lastPreview": { "type": "string" },
+        "lastSenderUid": { "type": "string" },
+        "lastMessageType": { "type": "string" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "typingUids": { "type": "array" },
+        "memberNames": { "type": "object" },
+        "memberHandles": { "type": "object" },
+        "memberColors": { "type": "object" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "memberUids", "adminUids", "title", "description", "accentColor", "lastPreview", "lastSenderUid", "lastMessageType", "lastMessageAt", "typingUids", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Chat message with client-side E2EE ciphertext for direct chats.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "messageType": { "type": "string", "enum": ["text", "image", "video", "file", "voice", "missed_voice", "missed_video", "system"] },
+        "encrypted": { "type": "boolean" },
+        "ciphertext": { "type": "string" },
+        "mediaBase64": { "type": "string" },
+        "mediaMime": { "type": "string" },
+        "mediaName": { "type": "string" },
+        "mediaSizeBytes": { "type": "integer" },
+        "caption": { "type": "string" },
+        "ttl": { "type": "integer" },
+        "hopCount": { "type": "integer" },
+        "transport": { "type": "string", "enum": ["cloud", "mesh", "direct"] },
+        "forwarded": { "type": "boolean" },
+        "replyToStatusId": { "type": "string" },
+        "reactions": { "type": "object" },
+        "readByUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "memberUids", "messageType", "encrypted", "ciphertext", "ttl", "hopCount", "transport", "forwarded", "readByUids", "createdAt"]
+    },
+    "StatusUpdate": {
+      "title": "StatusUpdate",
+      "description": "24-hour status update scoped to author and contacts.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "authorColor": { "type": "string" },
+        "viewerIds": { "type": "array" },
+        "statusType": { "type": "string", "enum": ["text", "image", "video"] },
+        "text": { "type": "string" },
+        "bgColor": { "type": "string" },
+        "mediaBase64": { "type": "string" },
+        "mediaMime": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorName", "authorHandle", "authorColor", "viewerIds", "statusType", "text", "bgColor", "createdAt", "expiresAt"]
+    },
+    "IncomingCall": {
+      "title": "IncomingCall",
+      "description": "WebRTC SDP/ICE signaling session for 1-on-1 voice and video calls.",
+      "type": "object",
+      "properties": {
+        "callerUid": { "type": "string" },
+        "callerName": { "type": "string" },
+        "callerHandle": { "type": "string" },
+        "callerColor": { "type": "string" },
+        "calleeUid": { "type": "string" },
+        "calleeName": { "type": "string" },
+        "calleeHandle": { "type": "string" },
+        "calleeColor": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "callType": { "type": "string", "enum": ["voice", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "accepted", "declined", "missed", "ended"] },
+        "conversationId": { "type": "string" },
+        "offerSdp": { "type": "string" },
+        "answerSdp": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callerUid", "callerName", "callerHandle", "callerColor", "calleeUid", "calleeName", "calleeHandle", "calleeColor", "memberUids", "callType", "status", "conversationId", "createdAt", "updatedAt"]
+    },
+    "IceCandidate": {
+      "title": "IceCandidate",
+      "description": "WebRTC ICE candidate for peer-to-peer call signaling.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "sdpMid": { "type": "string" },
+        "sdpMLineIndex": { "type": "integer" },
+        "candidate": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "memberUids", "sdpMid", "sdpMLineIndex", "candidate", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": "UserProfile", "description": "Public identity cards, exact-UID get only." },
+    "/handles/{handle}": { "schema": "HandleIndex", "description": "Global exact @handle index." },
+    "/linkoIds/{linkoId}": { "schema": "LinkoIdIndex", "description": "Global exact LNK-XXXX-XXXX index." },
+    "/publicKeys/{uid}": { "schema": "PublicKey", "description": "ECDH P-256 public JWKs, exact-UID get only." },
+    "/recoveryKeys/{keyHash}": { "schema": "RecoveryKey", "description": "Hashed secret recovery key lookup." },
+    "/recoveryProofs/{uid}": { "schema": "RecoveryProof", "description": "Write-only proof hash for recovery verification." },
+    "/recoveryTransfers/{oldUid}": { "schema": "RecoveryTransfer", "description": "Write-only cryptographic transfer proof." },
+    "/conversations/{conversationId}": { "schema": "Conversation", "description": "Direct and group chats." },
+    "/conversations/{conversationId}/messages/{messageId}": { "schema": "Message", "description": "Encrypted/group messages with envelope metadata." },
+    "/statuses/{statusId}": { "schema": "StatusUpdate", "description": "24-hour status updates scoped by viewerIds." },
+    "/incomingCalls/{callId}": { "schema": "IncomingCall", "description": "WebRTC call signaling docs." },
+    "/incomingCalls/{callId}/candidates/{candidateId}": { "schema": "IceCandidate", "description": "WebRTC ICE candidates." }
+  }
+}

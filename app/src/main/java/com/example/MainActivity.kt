@@ -1,0 +1,364 @@
+package com.example
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.RadioButtonChecked
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.signOutLinko
+import com.example.data.LinkoChatRepository
+import com.example.data.LinkoPreferences
+import com.example.data.LinkoRepository
+import com.example.data.MediaUtils
+import com.example.ui.LinkoViewModel
+import com.example.ui.components.CallOverlay
+import com.example.ui.components.QrConnectModal
+import com.example.ui.screens.ChatDetailScreen
+import com.example.ui.screens.ChatsScreen
+import com.example.ui.screens.FindScreen
+import com.example.ui.screens.OnboardingProfileScreen
+import com.example.ui.screens.RecoveryScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StatusScreen
+import com.example.ui.screens.WelcomeAuthScreen
+import com.example.ui.theme.LinkoTheme
+import com.example.ui.theme.LinkoThemeTokens
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private var pendingDeepLink = mutableStateOf<String?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        pendingDeepLink.value = intent?.dataString
+        setContent {
+            LinkoAppRoot(
+                deepLink = pendingDeepLink.value,
+                onDeepLinkConsumed = { pendingDeepLink.value = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingDeepLink.value = intent.dataString
+    }
+}
+
+@Composable
+private fun LinkoAppRoot(
+    deepLink: String?,
+    onDeepLinkConsumed: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { LinkoPreferences(context.applicationContext) }
+    val darkTheme by prefs.darkTheme.collectAsState(initial = true)
+
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var inRecoveryMode by remember { mutableStateOf(false) }
+
+    // Preserve recovery input across anonymous sign-in transition
+    var savedRecoveryKey by remember { mutableStateOf("") }
+    var savedBackupContent by remember { mutableStateOf<String?>(null) }
+    var savedBackupName by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    LinkoTheme(darkTheme = darkTheme) {
+        val c = LinkoThemeTokens.colors
+
+        if (currentUser == null) {
+            if (inRecoveryMode) {
+                RecoveryScreen(
+                    isSignedIn = false,
+                    viewModel = null,
+                    initialKey = savedRecoveryKey,
+                    initialBackupContent = savedBackupContent,
+                    initialBackupName = savedBackupName,
+                    onKeyStateChanged = { k, bc, bn ->
+                        savedRecoveryKey = k
+                        savedBackupContent = bc
+                        savedBackupName = bn
+                    },
+                    onSignedInKeepRecoveryOpen = {
+                        inRecoveryMode = true
+                        currentUser = Firebase.auth.currentUser
+                    },
+                    onRestoredToChats = { inRecoveryMode = false },
+                    onBack = { inRecoveryMode = false }
+                )
+            } else {
+                WelcomeAuthScreen(
+                    onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                    onOpenRecovery = { inRecoveryMode = true }
+                )
+            }
+        } else {
+            val uid = currentUser!!.uid
+            key(uid) {
+                val vm: LinkoViewModel = viewModel(
+                    key = uid,
+                    factory = viewModelFactory {
+                        initializer {
+                            val core = LinkoRepository(context.applicationContext)
+                            val chat = LinkoChatRepository(core)
+                            LinkoViewModel(uid, core, chat, prefs, context.applicationContext)
+                        }
+                    }
+                )
+
+                val profile by vm.profile.collectAsState()
+                val profileLoaded by vm.profileLoaded.collectAsState()
+
+                if (inRecoveryMode) {
+                    // CRITICAL: Keep Recovery Screen open — never redirect to Onboarding!
+                    RecoveryScreen(
+                        isSignedIn = true,
+                        viewModel = vm,
+                        initialKey = savedRecoveryKey,
+                        initialBackupContent = savedBackupContent,
+                        initialBackupName = savedBackupName,
+                        onKeyStateChanged = { k, bc, bn ->
+                            savedRecoveryKey = k
+                            savedBackupContent = bc
+                            savedBackupName = bn
+                        },
+                        onSignedInKeepRecoveryOpen = { inRecoveryMode = true },
+                        onRestoredToChats = {
+                            savedRecoveryKey = ""
+                            savedBackupContent = null
+                            savedBackupName = null
+                            inRecoveryMode = false
+                        },
+                        onBack = { inRecoveryMode = false }
+                    )
+                } else if (!profileLoaded) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(c.canvas),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = c.accent)
+                    }
+                } else if (profile == null) {
+                    OnboardingProfileScreen(
+                        viewModel = vm,
+                        onOpenRecovery = { inRecoveryMode = true },
+                        onCompleted = {}
+                    )
+                } else {
+                    MainLinkoShell(
+                        viewModel = vm,
+                        darkTheme = darkTheme,
+                        onToggleDarkTheme = { enabled ->
+                            scope.launch { prefs.setDarkTheme(enabled) }
+                        },
+                        onSignOut = {
+                            signOutLinko(scope) {
+                                currentUser = null
+                                inRecoveryMode = false
+                            }
+                        },
+                        deepLink = deepLink,
+                        onDeepLinkConsumed = onDeepLinkConsumed
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainLinkoShell(
+    viewModel: LinkoViewModel,
+    darkTheme: Boolean,
+    onToggleDarkTheme: (Boolean) -> Unit,
+    onSignOut: () -> Unit,
+    deepLink: String?,
+    onDeepLinkConsumed: () -> Unit
+) {
+    val c = LinkoThemeTokens.colors
+    val profile by viewModel.profile.collectAsState()
+    val selectedConvId by viewModel.selectedConversationId.collectAsState()
+    val activeCall by viewModel.activeCall.collectAsState()
+    val toast by viewModel.snackbarMessage.collectAsState()
+
+    var currentTab by remember { mutableIntStateOf(0) }
+    var showQrModal by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(toast) {
+        if (!toast.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(toast.orEmpty())
+            viewModel.consumeToast()
+        }
+    }
+
+    LaunchedEffect(deepLink) {
+        if (!deepLink.isNullOrBlank()) {
+            val parsed = MediaUtils.parseQrPayload(deepLink)
+            val query = parsed?.linkoId ?: parsed?.handle
+            if (!query.isNullOrBlank()) {
+                currentTab = 2
+                viewModel.lookupUser(query)
+            }
+            onDeepLinkConsumed()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (selectedConvId != null) {
+            ChatDetailScreen(
+                conversationId = selectedConvId!!,
+                viewModel = viewModel,
+                onBack = { viewModel.openConversation(null) }
+            )
+        } else {
+            Scaffold(
+                containerColor = c.canvas,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                bottomBar = {
+                    NavigationBar(
+                        containerColor = c.surface,
+                        tonalElevation = 0.dp
+                    ) {
+                        val tabs = listOf(
+                            Triple("Chats", Icons.Filled.ChatBubble, Icons.Outlined.ChatBubbleOutline),
+                            Triple("Status", Icons.Filled.RadioButtonChecked, Icons.Outlined.RadioButtonChecked),
+                            Triple("Find", Icons.Filled.Search, Icons.Outlined.Search),
+                            Triple("Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
+                        )
+                        tabs.forEachIndexed { idx, (label, filled, outlined) ->
+                            val selected = currentTab == idx
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { currentTab = idx },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) filled else outlined,
+                                        contentDescription = label
+                                    )
+                                },
+                                label = { Text(label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = c.accent,
+                                    selectedTextColor = c.textPrimary,
+                                    unselectedIconColor = c.textTertiary,
+                                    unselectedTextColor = c.textTertiary,
+                                    indicatorColor = c.accentSoft
+                                ),
+                                modifier = Modifier.testTag("tab_${label.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    when (currentTab) {
+                        0 -> ChatsScreen(
+                            viewModel = viewModel,
+                            onOpenConversation = { id -> viewModel.openConversation(id) },
+                            onOpenQr = { showQrModal = true },
+                            onOpenFind = { currentTab = 2 }
+                        )
+                        1 -> StatusScreen(viewModel = viewModel)
+                        2 -> FindScreen(
+                            viewModel = viewModel,
+                            onOpenQr = { showQrModal = true },
+                            onOpenConversation = { id ->
+                                currentTab = 0
+                                viewModel.openConversation(id)
+                            }
+                        )
+                        3 -> SettingsScreen(
+                            viewModel = viewModel,
+                            darkTheme = darkTheme,
+                            onToggleDarkTheme = onToggleDarkTheme,
+                            onOpenQr = { showQrModal = true },
+                            onSignOut = onSignOut
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showQrModal && profile != null) {
+            QrConnectModal(
+                profile = profile!!,
+                onDismiss = { showQrModal = false },
+                onQrScanned = { raw ->
+                    val parsed = MediaUtils.parseQrPayload(raw)
+                    val q = parsed?.linkoId ?: parsed?.handle ?: raw
+                    currentTab = 2
+                    viewModel.lookupUser(q)
+                },
+                onToast = { viewModel.showToast(it) }
+            )
+        }
+
+        activeCall?.let { call ->
+            CallOverlay(call = call, viewModel = viewModel)
+        }
+    }
+}

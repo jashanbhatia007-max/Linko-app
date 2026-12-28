@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="linko_dark_canvas">#09090B</color>
+    <color name="linko_dark_surface">#141418</color>
+    <color name="linko_accent_red">#EF4444</color>
+</resources>
