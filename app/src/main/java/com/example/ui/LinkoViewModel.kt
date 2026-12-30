@@ -968,6 +968,53 @@ class LinkoViewModel(
         }
     }
 
+    suspend fun loadChatPhotoBitmap(context: Context, convId: String, msg: ChatMessage): android.graphics.Bitmap? {
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val inline = msg.mediaBase64
+            if (!inline.isNullOrBlank()) {
+                return@withContext com.example.data.MediaUtils.decodeBase64ToBitmap(inline, highQuality = true)
+            }
+            val file = chatRepo.fetchMessageMediaFile(context, convId, msg, uid).getOrNull() ?: return@withContext null
+            runCatching { android.graphics.BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+        }
+    }
+
+    fun saveChatPhoto(
+        context: Context,
+        convId: String,
+        msg: ChatMessage,
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val bmp = loadChatPhotoBitmap(context, convId, msg)
+                    ?: return@withContext Result.failure<String>(IllegalStateException("Could not load photo."))
+                val suggestedName = msg.mediaName ?: "LINKO_${msg.id.take(8)}.jpg"
+                com.example.data.MediaUtils.saveBitmapToGallery(context, bmp, suggestedName)
+            }
+            res.onSuccess { message ->
+                _snackbarMessage.value = message
+                onResult?.invoke(true)
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Could not save photo."
+                onResult?.invoke(false)
+            }
+        }
+    }
+
+    fun shareChatPhoto(context: Context, convId: String, msg: ChatMessage) {
+        viewModelScope.launch {
+            val bmp = loadChatPhotoBitmap(context, convId, msg)
+            if (bmp == null) {
+                _snackbarMessage.value = "Could not load photo to share."
+                return@launch
+            }
+            val suggestedName = msg.mediaName ?: "LINKO_${msg.id.take(8)}.jpg"
+            com.example.data.MediaUtils.shareBitmapImage(context, bmp, suggestedName)
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not share photo." }
+        }
+    }
+
     fun forwardMessage(targetConv: Conversation, messageText: String, originalType: String, media: CompressedMedia?) {
         val me = _profile.value ?: return
         viewModelScope.launch {

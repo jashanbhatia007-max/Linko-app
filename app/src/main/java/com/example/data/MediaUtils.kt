@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -10,6 +11,8 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Log
@@ -259,17 +262,122 @@ object MediaUtils {
         }
     }
 
-    fun decodeBase64ToBitmap(base64: String?): Bitmap? {
+    fun decodeBase64ToBitmap(base64: String?, highQuality: Boolean = false): Bitmap? {
         if (base64.isNullOrBlank()) return null
         return try {
             val clean = base64.substringAfter("base64,", base64)
             val bytes = Base64.decode(clean, Base64.DEFAULT)
-            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+            val opts = BitmapFactory.Options().apply {
+                inPreferredConfig = if (highQuality) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
+            }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         } catch (_: OutOfMemoryError) {
             null
         } catch (_: Exception) {
             null
+        }
+    }
+
+    fun saveBitmapToGallery(
+        context: Context,
+        bitmap: Bitmap,
+        fileName: String? = null
+    ): Result<String> {
+        val base = (fileName?.substringBeforeLast('.') ?: "LINKO_${System.currentTimeMillis()}")
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "LINKO_${System.currentTimeMillis()}" }
+        val finalName = if (base.lowercase().endsWith(".jpg") || base.lowercase().endsWith(".jpeg")) {
+            base
+        } else {
+            "${base}.jpg"
+        }
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, finalName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/LINKO")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: return Result.failure(IllegalStateException("Could not create gallery entry."))
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)) {
+                            throw IllegalStateException("Failed to encode photo.")
+                        }
+                    } ?: throw IllegalStateException("Could not open output stream.")
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw e
+                }
+                Result.success("Saved to Gallery (Pictures/LINKO)")
+            } else {
+                val dir = File(
+                    context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.filesDir,
+                    "LINKO"
+                )
+                if (!dir.exists()) dir.mkdirs()
+                val outFile = File(dir, finalName)
+                FileOutputStream(outFile).use { out ->
+                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)) {
+                        throw IllegalStateException("Failed to encode photo.")
+                    }
+                }
+                Result.success("Saved to ${outFile.name}")
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun saveImageBytesToGallery(
+        context: Context,
+        bytes: ByteArray,
+        fileName: String? = null
+    ): Result<String> {
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: return Result.failure(IllegalStateException("Could not decode photo."))
+        return saveBitmapToGallery(context, bmp, fileName)
+    }
+
+    fun saveBase64ImageToGallery(
+        context: Context,
+        base64: String,
+        fileName: String? = null
+    ): Result<String> {
+        val bmp = decodeBase64ToBitmap(base64, highQuality = true)
+            ?: return Result.failure(IllegalStateException("Could not decode photo."))
+        return saveBitmapToGallery(context, bmp, fileName)
+    }
+
+    fun shareBitmapImage(
+        context: Context,
+        bitmap: Bitmap,
+        fileName: String? = null
+    ): Result<Unit> {
+        return try {
+            val safe = (fileName?.substringBeforeLast('.') ?: "linko_photo_${System.currentTimeMillis()}")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "linko_photo_${System.currentTimeMillis()}" }
+            val file = File(context.cacheDir, "${safe}.jpg")
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share photo"))
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

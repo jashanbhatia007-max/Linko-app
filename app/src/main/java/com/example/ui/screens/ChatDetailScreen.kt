@@ -9,10 +9,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +56,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Forward
@@ -122,6 +125,7 @@ import com.example.data.MediaUtils
 import com.example.data.VoiceNotePlayer
 import com.example.data.VoiceNoteRecorder
 import com.example.ui.LinkoViewModel
+import com.example.ui.components.ChatPhotoViewerDialog
 import com.example.ui.components.CreatePollDialog
 import com.example.ui.components.DotMatrixDivider
 import com.example.ui.components.GroupInviteDialog
@@ -141,7 +145,7 @@ import java.util.Locale
 
 private val QUICK_REACTIONS = listOf("❤️", "😂", "😮", "😢", "👏", "🔥")
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatDetailScreen(
     conversationId: String,
@@ -183,6 +187,7 @@ fun ChatDetailScreen(
     var playingMsgId by remember { mutableStateOf<String?>(null) }
     var pendingCropBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var pendingCropFileName by remember { mutableStateOf("photo.jpg") }
+    var viewingPhotoId by remember { mutableStateOf<String?>(null) }
 
     val recorder = remember { VoiceNoteRecorder(context) }
     val player = remember { VoiceNotePlayer() }
@@ -202,6 +207,12 @@ fun ChatDetailScreen(
         if (q.isBlank()) active
         else active.filter {
             (decrypted[it.id] ?: it.ciphertext).lowercase().contains(q)
+        }
+    }
+    val photoMessages = remember(visibleMessages) {
+        visibleMessages.filter {
+            !it.deleted && it.messageType == "image" &&
+                (!it.mediaBase64.isNullOrBlank() || (it.mediaChunkCount ?: 0) > 0)
         }
     }
 
@@ -710,19 +721,70 @@ fun ChatDetailScreen(
                                     }
                                     "image" -> {
                                         val bmp = remember(msg.mediaBase64) { MediaUtils.decodeBase64ToBitmap(msg.mediaBase64) }
+                                        val hasMedia = bmp != null || (msg.mediaChunkCount ?: 0) > 0
                                         if (bmp != null) {
-                                            Image(
-                                                bitmap = bmp.asImageBitmap(),
-                                                contentDescription = "Photo",
-                                                contentScale = ContentScale.Fit,
+                                            Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .heightIn(max = 260.dp)
                                                     .clip(RoundedCornerShape(12.dp))
-                                            )
+                                                    .combinedClickable(
+                                                        onClick = { viewingPhotoId = msg.id },
+                                                        onLongClick = { selectedMessage = msg }
+                                                    )
+                                            ) {
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = "Tap to view photo",
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 260.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                )
+                                                IconButton(
+                                                    onClick = { viewModel.saveChatPhoto(context, conv.id, msg) },
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .testTag("chat_photo_download_${msg.id}")
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(30.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color.Black.copy(alpha = 0.58f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.Download,
+                                                            contentDescription = "Download photo",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             if (!cap.isNullOrBlank()) {
                                                 Spacer(Modifier.height(6.dp))
                                                 Text(cap, style = MaterialTheme.typography.bodyMedium, color = txtColor)
+                                            }
+                                        } else if (hasMedia) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .combinedClickable(
+                                                        onClick = { viewingPhotoId = msg.id },
+                                                        onLongClick = { selectedMessage = msg }
+                                                    )
+                                                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                                            ) {
+                                                Icon(Icons.Outlined.Image, contentDescription = null, tint = c.accent)
+                                                Text(
+                                                    msg.mediaName ?: "Photo · Tap to view & download",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = txtColor
+                                                )
                                             }
                                         } else {
                                             Text("Photo", color = txtColor)
@@ -1186,6 +1248,30 @@ fun ChatDetailScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Reply", color = c.textPrimary, modifier = Modifier.weight(1f))
                         }
+                        if (msg.messageType == "image" && (!msg.mediaBase64.isNullOrBlank() || (msg.mediaChunkCount ?: 0) > 0)) {
+                            TextButton(
+                                onClick = {
+                                    viewingPhotoId = msg.id
+                                    selectedMessage = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Outlined.Image, null, tint = c.textPrimary)
+                                Spacer(Modifier.width(8.dp))
+                                Text("View photo", color = c.textPrimary, modifier = Modifier.weight(1f))
+                            }
+                            TextButton(
+                                onClick = {
+                                    viewModel.saveChatPhoto(context, conv.id, msg)
+                                    selectedMessage = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Outlined.Download, null, tint = c.textPrimary)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Save photo to gallery", color = c.textPrimary, modifier = Modifier.weight(1f))
+                            }
+                        }
                         if (isMineMsg && msg.messageType == "text") {
                             TextButton(
                                 onClick = {
@@ -1373,7 +1459,27 @@ fun ChatDetailScreen(
         SharedMediaGalleryDialog(
             messages = visibleMessages,
             onDismiss = { showMediaGallery = false },
-            onOpenMedia = { msg -> viewModel.openMessageMedia(context, conv.id, msg) }
+            onOpenMedia = { msg ->
+                if (msg.messageType == "image") {
+                    viewingPhotoId = msg.id
+                } else {
+                    viewModel.openMessageMedia(context, conv.id, msg)
+                }
+            }
+        )
+    }
+
+    viewingPhotoId?.let { targetPhotoId ->
+        ChatPhotoViewerDialog(
+            photos = photoMessages,
+            initialPhotoId = targetPhotoId,
+            decryptedCaptions = decryptedCaps,
+            memberNames = conv.memberNames,
+            myUid = myUid,
+            onLoadBitmap = { msg -> viewModel.loadChatPhotoBitmap(context, conv.id, msg) },
+            onDownload = { msg, done -> viewModel.saveChatPhoto(context, conv.id, msg, done) },
+            onShare = { msg -> viewModel.shareChatPhoto(context, conv.id, msg) },
+            onDismiss = { viewingPhotoId = null }
         )
     }
 
