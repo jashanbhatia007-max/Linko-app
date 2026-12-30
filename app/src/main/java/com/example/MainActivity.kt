@@ -75,7 +75,26 @@ import com.example.ui.screens.StatusScreen
 import com.example.ui.screens.WelcomeAuthScreen
 import com.example.ui.theme.LinkoTheme
 import com.example.ui.theme.LinkoThemeTokens
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.util.Log
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
@@ -87,18 +106,31 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashRecorder(applicationContext)
+        val previousCrash = takeLastCrashReport(applicationContext)
         enableEdgeToEdge()
-        LinkoNotificationHelper.ensureChannels(applicationContext)
+        runCatching { LinkoNotificationHelper.ensureChannels(applicationContext) }
         captureIntentExtras(intent)
         setContent {
-            LinkoAppRoot(
-                deepLink = pendingDeepLink.value,
-                onDeepLinkConsumed = { pendingDeepLink.value = null },
-                openConversationId = pendingConversationId.value,
-                onOpenConversationConsumed = { pendingConversationId.value = null },
-                openTab = pendingOpenTab.value,
-                onOpenTabConsumed = { pendingOpenTab.value = null }
-            )
+            var crashReport by remember { mutableStateOf(previousCrash) }
+            if (crashReport != null) {
+                LinkoTheme(darkTheme = true) {
+                    StartupErrorScreen(
+                        title = "LINKO stopped unexpectedly",
+                        details = crashReport.orEmpty(),
+                        onDismiss = { crashReport = null }
+                    )
+                }
+            } else {
+                LinkoAppRoot(
+                    deepLink = pendingDeepLink.value,
+                    onDeepLinkConsumed = { pendingDeepLink.value = null },
+                    openConversationId = pendingConversationId.value,
+                    onOpenConversationConsumed = { pendingConversationId.value = null },
+                    openTab = pendingOpenTab.value,
+                    onOpenTabConsumed = { pendingOpenTab.value = null }
+                )
+            }
         }
     }
 
@@ -134,7 +166,30 @@ private fun LinkoAppRoot(
     val prefs = remember { LinkoPreferences(context.applicationContext) }
     val darkTheme by prefs.darkTheme.collectAsState(initial = true)
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val firebaseReady = remember {
+        runCatching {
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
+            FirebaseApp.getApps(context).isNotEmpty()
+        }.getOrElse { e ->
+            Log.e("LINKO", "Firebase init failed", e)
+            false
+        }
+    }
+
+    if (!firebaseReady) {
+        LinkoTheme(darkTheme = darkTheme) {
+            StartupErrorScreen(
+                title = "Firebase config missing",
+                details = "This APK was built without app/google-services.json, so Firebase could not initialize.\n\nPackage: ${context.packageName}",
+                onDismiss = null
+            )
+        }
+        return
+    }
+
+    var currentUser by remember { mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull()) }
     var inRecoveryMode by remember { mutableStateOf(false) }
 
     // Preserve recovery input across anonymous sign-in transition
@@ -502,6 +557,107 @@ private fun MainLinkoShell(
                     onOpenBrowser = { viewModel.openUpdateUrlInBrowser() },
                     onDismiss = { viewModel.dismissUpdateDialog() }
                 )
+            }
+        }
+    }
+}
+
+private const val CRASH_PREFS = "linko_crash_prefs"
+private const val CRASH_KEY = "last_crash_report"
+
+private fun installCrashRecorder(context: Context) {
+    val previous = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        runCatching {
+            val trace = buildString {
+                append("${throwable.javaClass.name}: ${throwable.message}\n")
+                throwable.stackTrace.take(18).forEach { append("  at $it\n") }
+                throwable.cause?.let { cause ->
+                    append("Caused by: ${cause.javaClass.name}: ${cause.message}\n")
+                    cause.stackTrace.take(10).forEach { append("  at $it\n") }
+                }
+            }
+            context.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(CRASH_KEY, trace)
+                .commit()
+        }
+        previous?.uncaughtException(thread, throwable)
+    }
+}
+
+private fun takeLastCrashReport(context: Context): String? {
+    val prefs = context.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+    val report = prefs.getString(CRASH_KEY, null)
+    if (!report.isNullOrBlank()) {
+        prefs.edit().remove(CRASH_KEY).apply()
+        return report
+    }
+    return null
+}
+
+@Composable
+private fun StartupErrorScreen(
+    title: String,
+    details: String,
+    onDismiss: (() -> Unit)?
+) {
+    val c = LinkoThemeTokens.colors
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.canvas)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = c.textPrimary
+        )
+        Text(
+            text = "Screenshot or copy this message and share it so we can fix it immediately.",
+            style = MaterialTheme.typography.bodySmall,
+            color = c.textSecondary
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(c.surface)
+                .padding(12.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            Text(
+                text = details,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = c.textPrimary
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("LINKO Error", details))
+                    copied = true
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (copied) "Copied" else "Copy Error")
+            }
+            if (onDismiss != null) {
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Continue")
+                }
             }
         }
     }
