@@ -154,9 +154,12 @@ jobs:
           if [ -n "$SECRET_GS_JSON" ]; then
             echo "Writing app/google-services.json from GOOGLE_SERVICES_JSON secret..."
             printf '%s' "$SECRET_GS_JSON" > app/google-services.json
+          elif [ ! -f app/google-services.json ] && [ -f app/firebase-client-config.json ]; then
+            echo "app/google-services.json missing; using app/firebase-client-config.json..."
+            cp app/firebase-client-config.json app/google-services.json
           fi
           if [ ! -f app/google-services.json ]; then
-            echo "::error::Missing app/google-services.json! The APK would crash on launch without Firebase config. Sync app/google-services.json to GitHub or add GOOGLE_SERVICES_JSON secret."
+            echo "::error::Missing app/google-services.json and fallback! The APK would crash on launch without Firebase config."
             exit 1
           fi
           if ! grep -q "com.aistudio.linko.kqzmvb" app/google-services.json; then
