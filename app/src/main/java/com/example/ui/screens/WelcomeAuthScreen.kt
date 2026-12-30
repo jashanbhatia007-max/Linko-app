@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.auth.signInAnonymouslyLinko
 import com.example.ui.components.DotMatrixDivider
 import com.example.ui.components.DotMatrixPattern
@@ -117,7 +118,7 @@ fun WelcomeAuthScreen(
                         )
                     }
                 }
-                LinkoEyebrow(text = "v1.0", dotColor = c.accent)
+                LinkoEyebrow(text = "v${BuildConfig.VERSION_NAME}", dotColor = c.accent)
             }
 
             // Hero Statement
