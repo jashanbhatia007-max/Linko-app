@@ -60,6 +60,7 @@ fun FindScreen(
     val result by viewModel.lookupResult.collectAsState()
     val busy by viewModel.lookupBusy.collectAsState()
     val error by viewModel.lookupError.collectAsState()
+    val startingChat by viewModel.startingChat.collectAsState()
 
     var query by remember { mutableStateOf("") }
 
@@ -197,13 +198,20 @@ fun FindScreen(
                             }
                         }
                     },
+                    enabled = !startingChat,
                     modifier = Modifier.fillMaxWidth().height(50.dp).testTag("start_chat_button"),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White)
                 ) {
-                    Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Start Encrypted Chat", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                    if (startingChat) {
+                        CircularProgressIndicator(Modifier.size(18.dp), Color.White, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Opening Chat…", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                    } else {
+                        Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Start Encrypted Chat", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                    }
                 }
             }
         }

@@ -12,7 +12,9 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -143,6 +145,10 @@ class LinkoRepository(
                 "readReceiptsEnabled" to true,
                 "typingIndicatorsEnabled" to true,
                 "defaultTtl" to 5,
+                "isOnline" to true,
+                "lastSeenAt" to FieldValue.serverTimestamp(),
+                "showLastSeen" to true,
+                "blockedUids" to emptyList<String>(),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
@@ -258,7 +264,9 @@ class LinkoRepository(
         readReceiptsEnabled: Boolean? = null,
         typingIndicatorsEnabled: Boolean? = null,
         defaultTtl: Int? = null,
-        contactUids: List<String>? = null
+        contactUids: List<String>? = null,
+        showLastSeen: Boolean? = null,
+        blockedUids: List<String>? = null
     ): Result<Unit> {
         val path = "users/${current.uid}"
         return try {
@@ -273,6 +281,7 @@ class LinkoRepository(
                 "readReceiptsEnabled" to (readReceiptsEnabled ?: current.readReceiptsEnabled),
                 "typingIndicatorsEnabled" to (typingIndicatorsEnabled ?: current.typingIndicatorsEnabled),
                 "defaultTtl" to (defaultTtl ?: current.defaultTtl).let { if (it in listOf(3, 5, 8)) it else 5 },
+                "showLastSeen" to (showLastSeen ?: current.showLastSeen),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (removeAvatar) {
@@ -282,6 +291,9 @@ class LinkoRepository(
             }
             if (contactUids != null) {
                 updates["contactUids"] = contactUids.distinct().take(200)
+            }
+            if (blockedUids != null) {
+                updates["blockedUids"] = blockedUids.distinct().take(200)
             }
 
             val batch = db.batch()
@@ -394,6 +406,90 @@ class LinkoRepository(
     suspend fun addContactUid(current: UserProfile, peerUid: String): Result<Unit> {
         if (peerUid == current.uid || current.contactUids.contains(peerUid)) return Result.success(Unit)
         return updateProfile(current = current, contactUids = current.contactUids + peerUid)
+    }
+
+    suspend fun fetchUserAvatarBase64(targetUid: String): String? {
+        if (targetUid.isBlank()) return null
+        return try {
+            val snap = db.collection("users").document(targetUid).get().await()
+            snap.getString("avatarBase64")?.takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun setPresence(online: Boolean, showLastSeen: Boolean) {
+        val uid = currentUidOrNull() ?: return
+        try {
+            val updates = mutableMapOf<String, Any>(
+                "isOnline" to (online && showLastSeen),
+                "lastSeenAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("users").document(uid).update(updates).await()
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun fetchUserPresence(targetUid: String): PeerPresence? {
+        if (targetUid.isBlank()) return null
+        return try {
+            val snap = db.collection("users").document(targetUid).get().await()
+            if (!snap.exists()) return null
+            PeerPresence(
+                online = snap.getBoolean("isOnline") ?: false,
+                lastSeenAt = snap.getTimestamp("lastSeenAt"),
+                showLastSeen = snap.getBoolean("showLastSeen") ?: true
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun observeUserPresence(targetUid: String): Flow<PeerPresence> = callbackFlow {
+        if (targetUid.isBlank()) {
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("users").document(targetUid)
+            .addSnapshotListener { snap, err ->
+                if (err != null) return@addSnapshotListener
+                if (snap != null && snap.exists()) {
+                    trySend(
+                        PeerPresence(
+                            online = snap.getBoolean("isOnline") ?: false,
+                            lastSeenAt = snap.getTimestamp("lastSeenAt"),
+                            showLastSeen = snap.getBoolean("showLastSeen") ?: true
+                        )
+                    )
+                }
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun reportUser(targetUid: String, reason: String): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            val cleanReason = reason.trim().take(300).ifBlank { "Inappropriate behavior" }
+            db.collection("reports").document().set(
+                mapOf(
+                    "reporterUid" to uid,
+                    "targetUid" to targetUid.take(128),
+                    "reason" to cleanReason,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "reports")
+            Result.failure(e)
+        }
     }
 
     // --- Secret Backup Key & Account Recovery ---

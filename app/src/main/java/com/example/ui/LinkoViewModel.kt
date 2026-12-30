@@ -5,6 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.calls.LinkoCallService
 import com.example.crypto.LinkoCrypto
+import com.example.notifications.LinkoBackgroundSyncService
+import com.example.notifications.LinkoMessagingService
+import com.example.notifications.LinkoNotificationHelper
+import com.example.notifications.LinkoNotificationState
+import com.example.data.AppUpdateConfig
 import com.example.data.ChatMessage
 import com.example.data.CompressedMedia
 import com.example.data.Conversation
@@ -13,10 +18,18 @@ import com.example.data.LinkoChatRepository
 import com.example.data.LinkoPreferences
 import com.example.data.LinkoRepository
 import com.example.data.LookupResult
+import com.example.data.PeerPresence
 import com.example.data.RecoveryKeyDoc
+import com.example.data.StarredMessageItem
 import com.example.data.StatusUpdate
+import com.example.data.StatusViewDoc
+import com.example.data.UriMediaMeta
 import com.example.data.UserProfile
+import com.example.updates.LinkoUpdateManager
+import com.example.updates.UpdateDownloadState
 import com.google.firebase.firestore.FirebaseFirestoreException
+import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -81,6 +94,12 @@ class LinkoViewModel(
     private val _lookupError = MutableStateFlow<String?>(null)
     val lookupError: StateFlow<String?> = _lookupError.asStateFlow()
 
+    private val _startingChat = MutableStateFlow(false)
+    val startingChat: StateFlow<Boolean> = _startingChat.asStateFlow()
+
+    private val _uploadProgress = MutableStateFlow<Float?>(null)
+    val uploadProgress: StateFlow<Float?> = _uploadProgress.asStateFlow()
+
     val hasBackupKey: StateFlow<Boolean> = prefs.hasBackupKey
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
@@ -90,9 +109,68 @@ class LinkoViewModel(
     val dismissedMissedCallId: StateFlow<String> = prefs.dismissedMissedCallId
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
+    val appLockPinHash: StateFlow<String> = prefs.appLockPinHash
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    val blockScreenshots: StateFlow<Boolean> = prefs.blockScreenshots
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val pushNotificationsEnabled: StateFlow<Boolean> = prefs.pushNotificationsEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val hideNotificationPreviews: StateFlow<Boolean> = prefs.hideNotificationPreviews
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val fcmToken: StateFlow<String> = prefs.fcmToken
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    private val _pushStatusMessage = MutableStateFlow("Checking push service...")
+    val pushStatusMessage: StateFlow<String> = _pushStatusMessage.asStateFlow()
+
+    private val _availableUpdate = MutableStateFlow<AppUpdateConfig?>(null)
+    val availableUpdate: StateFlow<AppUpdateConfig?> = _availableUpdate.asStateFlow()
+
+    private val _checkingUpdate = MutableStateFlow(false)
+    val checkingUpdate: StateFlow<Boolean> = _checkingUpdate.asStateFlow()
+
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
+
+    private val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+    val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState.asStateFlow()
+
+    private var initialConversationsLoaded = false
+    private var fcmSyncStarted = false
+    private var updateCheckStarted = false
+
+    private val _userAvatars = MutableStateFlow<Map<String, String?>>(emptyMap())
+    val userAvatars: StateFlow<Map<String, String?>> = _userAvatars.asStateFlow()
+    private val avatarFetchedAt = mutableMapOf<String, Long>()
+    private val avatarInFlight = mutableSetOf<String>()
+    private val lastDeliveredCheck = mutableMapOf<String, Long>()
+
+    private val _unreadCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val unreadCounts: StateFlow<Map<String, Int>> = _unreadCounts.asStateFlow()
+
+    private val _peerPresence = MutableStateFlow<Map<String, PeerPresence>>(emptyMap())
+    val peerPresence: StateFlow<Map<String, PeerPresence>> = _peerPresence.asStateFlow()
+
+    private val _starredMessages = MutableStateFlow<List<StarredMessageItem>>(emptyList())
+    val starredMessages: StateFlow<List<StarredMessageItem>> = _starredMessages.asStateFlow()
+
+    private val _loadingStarred = MutableStateFlow(false)
+    val loadingStarred: StateFlow<Boolean> = _loadingStarred.asStateFlow()
+
+    private val _statusViews = MutableStateFlow<List<StatusViewDoc>>(emptyList())
+    val statusViews: StateFlow<List<StatusViewDoc>> = _statusViews.asStateFlow()
+
     private var messageJob: Job? = null
+    private var statusViewsJob: Job? = null
     private var timeoutJob: Job? = null
+    private var presenceHeartbeatJob: Job? = null
+    private val presenceJobs = mutableMapOf<String, Job>()
     private var lastRingingCallId: String? = null
+    private var pendingConversation: Conversation? = null
 
     init {
         startObservers()
@@ -113,7 +191,20 @@ class LinkoViewModel(
                     _profile.value = p
                     _profileLoaded.value = true
                     if (p != null) {
+                        _userAvatars.value = _userAvatars.value + (uid to p.avatarBase64)
+                        avatarFetchedAt[uid] = System.currentTimeMillis()
                         viewModelScope.launch { coreRepo.publishCurrentPublicKey() }
+                        if (!fcmSyncStarted) {
+                            fcmSyncStarted = true
+                            refreshPushToken(silent = true)
+                            if (pushNotificationsEnabled.value) {
+                                LinkoBackgroundSyncService.start(appContext)
+                            }
+                        }
+                        if (!updateCheckStarted) {
+                            updateCheckStarted = true
+                            checkForUpdates(manual = false)
+                        }
                     }
                 }
         }
@@ -127,7 +218,63 @@ class LinkoViewModel(
                     if (fsErr == null && e is CancellationException) throw e
                     _errorState.value = fsErr?.message ?: "Failed to load chats."
                 }
-                .collect { list -> _conversations.value = list }
+                .collect { list ->
+                    val pending = pendingConversation
+                    val merged = if (pending != null && list.none { it.id == pending.id }) {
+                        listOf(pending) + list
+                    } else {
+                        if (pending != null) pendingConversation = null
+                        list
+                    }
+                    _conversations.value = merged
+                    val isInitialLoad = !initialConversationsLoaded
+                    val blocked = _profile.value?.blockedUids ?: emptyList()
+                    val hidePrev = hideNotificationPreviews.value
+                    val pushOn = pushNotificationsEnabled.value
+                    merged.forEach { conv ->
+                        conv.memberUids.filter { it != uid }.forEach { mUid ->
+                            ensureUserAvatar(mUid)
+                            ensureObservingPresence(mUid)
+                        }
+                        if (conv.lastSenderUid.isNotBlank() && conv.lastSenderUid != uid && conv.id != _selectedConversationId.value) {
+                            val lastMs = conv.lastMessageAt?.toDate()?.time ?: 0L
+                            val prevMs = lastDeliveredCheck[conv.id] ?: -1L
+                            if (lastMs > prevMs) {
+                                lastDeliveredCheck[conv.id] = lastMs
+                                val muted = uid in conv.mutedByUids
+                                val senderBlocked = conv.lastSenderUid in blocked
+                                val shouldNotify = !isInitialLoad && prevMs >= 0L && pushOn && !muted && !senderBlocked &&
+                                    !(LinkoNotificationState.isAppInForeground && LinkoNotificationState.activeConversationId == conv.id)
+                                viewModelScope.launch {
+                                    val unread = chatRepo.markRecentMessagesDelivered(conv.id, uid)
+                                    _unreadCounts.value = _unreadCounts.value + (conv.id to unread)
+                                    if (shouldNotify && LinkoNotificationState.markAndCheckMessageNotified(conv.id, lastMs)) {
+                                        val title = conv.displayTitle(uid)
+                                        val realPreview = if (hidePrev) {
+                                            "New message"
+                                        } else {
+                                            chatRepo.fetchLatestIncomingPreview(conv, uid) ?: conv.lastPreview
+                                        }
+                                        LinkoNotificationHelper.showMessageNotification(
+                                            context = appContext,
+                                            conversationId = conv.id,
+                                            title = title,
+                                            preview = realPreview,
+                                            hidePreview = hidePrev
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (isInitialLoad) {
+                            val lastMs = conv.lastMessageAt?.toDate()?.time ?: 0L
+                            if (lastMs > (lastDeliveredCheck[conv.id] ?: -1L)) {
+                                lastDeliveredCheck[conv.id] = lastMs
+                            }
+                            LinkoNotificationState.seedMessageTime(conv.id, lastMs)
+                        }
+                    }
+                    initialConversationsLoaded = true
+                }
         }
 
         viewModelScope.launch {
@@ -138,7 +285,12 @@ class LinkoViewModel(
                         .firstOrNull()
                     if (fsErr == null && e is CancellationException) throw e
                 }
-                .collect { list -> _statuses.value = list }
+                .collect { list ->
+                    _statuses.value = list
+                    list.map { it.authorUid }.distinct().filter { it != uid }.forEach { authorUid ->
+                        ensureUserAvatar(authorUid)
+                    }
+                }
         }
 
         viewModelScope.launch {
@@ -152,7 +304,36 @@ class LinkoViewModel(
                 .collect { list ->
                     _calls.value = list
                     handleIncomingCallsUpdate(list)
+                    list.forEach { call ->
+                        val peerUid = if (call.callerUid == uid) call.calleeUid else call.callerUid
+                        if (peerUid != uid) ensureUserAvatar(peerUid)
+                    }
                 }
+        }
+    }
+
+    fun ensureUserAvatar(targetUid: String, forceRefresh: Boolean = false) {
+        if (targetUid.isBlank()) return
+        if (targetUid == uid) {
+            _profile.value?.let { p ->
+                _userAvatars.value = _userAvatars.value + (uid to p.avatarBase64)
+            }
+            return
+        }
+        val now = System.currentTimeMillis()
+        val lastAt = avatarFetchedAt[targetUid] ?: 0L
+        if (!forceRefresh && (targetUid in avatarInFlight || (lastAt > 0L && now - lastAt < 60_000L))) {
+            return
+        }
+        avatarInFlight.add(targetUid)
+        viewModelScope.launch {
+            try {
+                val b64 = coreRepo.fetchUserAvatarBase64(targetUid)
+                avatarFetchedAt[targetUid] = System.currentTimeMillis()
+                _userAvatars.value = _userAvatars.value + (targetUid to b64)
+            } finally {
+                avatarInFlight.remove(targetUid)
+            }
         }
     }
 
@@ -168,11 +349,13 @@ class LinkoViewModel(
                 }
             }
         } else {
+            val blocked = _profile.value?.blockedUids ?: emptyList()
             val incoming = list.firstOrNull {
-                it.calleeUid == uid && it.status == "ringing" && it.id != lastRingingCallId
+                it.calleeUid == uid && it.callerUid !in blocked && it.status == "ringing" && it.id != lastRingingCallId
             }
             if (incoming != null) {
                 lastRingingCallId = incoming.id
+                LinkoNotificationState.markAndCheckCallNotified(incoming.id)
                 _activeCall.value = incoming
                 LinkoCallService.showIncoming(
                     appContext,
@@ -192,13 +375,30 @@ class LinkoViewModel(
         _snackbarMessage.value = null
     }
 
+    private fun insertOptimisticConversation(conv: Conversation) {
+        pendingConversation = conv
+        _conversations.value = listOf(conv) + _conversations.value.filterNot { it.id == conv.id }
+    }
+
     fun openConversation(convId: String?) {
+        if (convId != null && convId == _selectedConversationId.value && messageJob?.isActive == true) {
+            return
+        }
         _selectedConversationId.value = convId
+        LinkoNotificationState.activeConversationId = convId
         messageJob?.cancel()
         _activeMessages.value = emptyList()
         _decryptedMap.value = emptyMap()
         _decryptedCaptions.value = emptyMap()
-        if (convId == null) return
+        if (convId == null) {
+            pendingConversation = null
+            return
+        }
+        LinkoNotificationHelper.cancelConversationNotification(appContext, convId)
+        _unreadCounts.value = _unreadCounts.value - convId
+        _conversations.value.firstOrNull { it.id == convId }?.let { conv ->
+            if (conv.type == "direct") fetchPeerPresence(conv.peerUid(uid))
+        }
 
         messageJob = viewModelScope.launch {
             chatRepo.observeMessages(convId, uid)
@@ -213,8 +413,12 @@ class LinkoViewModel(
                     _activeMessages.value = list
                     decryptMessages(convId, list)
                     val me = _profile.value
-                    if (me != null && me.readReceiptsEnabled) {
-                        viewModelScope.launch { chatRepo.markMessagesRead(convId, list, uid) }
+                    viewModelScope.launch {
+                        if (me == null || me.readReceiptsEnabled) {
+                            chatRepo.markMessagesRead(convId, list, uid)
+                        } else {
+                            chatRepo.markMessagesDelivered(convId, list, uid)
+                        }
                     }
                 }
         }
@@ -273,7 +477,9 @@ class LinkoViewModel(
         removeAvatar: Boolean = false,
         readReceiptsEnabled: Boolean? = null,
         typingIndicatorsEnabled: Boolean? = null,
-        defaultTtl: Int? = null
+        defaultTtl: Int? = null,
+        showLastSeen: Boolean? = null,
+        blockedUids: List<String>? = null
     ) {
         val current = _profile.value ?: return
         viewModelScope.launch {
@@ -286,11 +492,226 @@ class LinkoViewModel(
                 removeAvatar = removeAvatar,
                 readReceiptsEnabled = readReceiptsEnabled,
                 typingIndicatorsEnabled = typingIndicatorsEnabled,
-                defaultTtl = defaultTtl
+                defaultTtl = defaultTtl,
+                showLastSeen = showLastSeen,
+                blockedUids = blockedUids
             )
-            res.onSuccess { _snackbarMessage.value = "Saved" }
-                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to save" }
+            res.onSuccess {
+                _snackbarMessage.value = "Saved"
+                if (showLastSeen != null) coreRepo.setPresence(online = true, showLastSeen = showLastSeen)
+            }.onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to save" }
         }
+    }
+
+    fun setPresence(online: Boolean) {
+        val me = _profile.value ?: return
+        viewModelScope.launch { coreRepo.setPresence(online, me.showLastSeen) }
+    }
+
+    fun startPresenceHeartbeat() {
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = viewModelScope.launch {
+            while (true) {
+                val me = _profile.value
+                if (me != null) coreRepo.setPresence(true, me.showLastSeen)
+                delay(60_000L)
+            }
+        }
+    }
+
+    fun stopPresenceHeartbeat() {
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = null
+    }
+
+    fun ensureObservingPresence(targetUid: String) {
+        if (targetUid.isBlank() || targetUid == uid) return
+        if (presenceJobs[targetUid]?.isActive == true) return
+        if (presenceJobs.size >= 40) return
+        presenceJobs[targetUid] = viewModelScope.launch {
+            coreRepo.observeUserPresence(targetUid)
+                .catch { }
+                .collect { p ->
+                    _peerPresence.value = _peerPresence.value + (targetUid to p)
+                }
+        }
+    }
+
+    fun fetchPeerPresence(targetUid: String) {
+        if (targetUid.isBlank() || targetUid == uid) return
+        ensureObservingPresence(targetUid)
+        viewModelScope.launch {
+            coreRepo.fetchUserPresence(targetUid)?.let { p ->
+                _peerPresence.value = _peerPresence.value + (targetUid to p)
+            }
+        }
+    }
+
+    fun blockUser(targetUid: String) {
+        val me = _profile.value ?: return
+        if (targetUid.isBlank() || targetUid == uid) return
+        val next = (me.blockedUids + targetUid).distinct()
+        updateProfile(blockedUids = next)
+        _snackbarMessage.value = "User blocked"
+    }
+
+    fun unblockUser(targetUid: String) {
+        val me = _profile.value ?: return
+        val next = me.blockedUids.filter { it != targetUid }
+        updateProfile(blockedUids = next)
+        _snackbarMessage.value = "User unblocked"
+    }
+
+    fun reportUser(targetUid: String, reason: String) {
+        viewModelScope.launch {
+            coreRepo.reportUser(targetUid, reason)
+                .onSuccess { _snackbarMessage.value = "Report submitted securely" }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not submit report" }
+        }
+    }
+
+    fun setAppLockPin(pin: String) {
+        val clean = pin.filter { it.isDigit() }
+        if (clean.length != 4) return
+        viewModelScope.launch {
+            prefs.setAppLockPinHash(hashPin(clean))
+            _snackbarMessage.value = "App Lock PIN enabled"
+        }
+    }
+
+    fun clearAppLockPin() {
+        viewModelScope.launch {
+            prefs.setAppLockPinHash("")
+            _snackbarMessage.value = "App Lock disabled"
+        }
+    }
+
+    fun verifyAppLockPin(pin: String): Boolean {
+        val stored = appLockPinHash.value
+        return stored.isNotBlank() && hashPin(pin) == stored
+    }
+
+    fun setBlockScreenshots(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setBlockScreenshots(enabled)
+            _snackbarMessage.value = if (enabled) "Screenshots blocked" else "Screenshots allowed"
+        }
+    }
+
+    fun setPushNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setPushNotificationsEnabled(enabled)
+            if (enabled) {
+                LinkoBackgroundSyncService.start(appContext)
+                refreshPushToken(silent = true)
+            } else {
+                LinkoBackgroundSyncService.stop(appContext)
+            }
+            _snackbarMessage.value = if (enabled) "Free background alerts enabled" else "Background alerts paused"
+        }
+    }
+
+    fun setHideNotificationPreviews(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setHideNotificationPreviews(enabled)
+            _snackbarMessage.value = if (enabled) "Message previews hidden" else "Message previews visible"
+        }
+    }
+
+    fun refreshPushToken(silent: Boolean = false) {
+        viewModelScope.launch {
+            LinkoNotificationHelper.ensureChannels(appContext)
+            if (pushNotificationsEnabled.value) {
+                LinkoBackgroundSyncService.start(appContext)
+            }
+            val (token, _) = LinkoMessagingService.syncFcmToken(appContext)
+            val status = if (!token.isNullOrBlank()) {
+                "Free live alerts + FCM token active"
+            } else {
+                "Free live background alerts active"
+            }
+            _pushStatusMessage.value = status
+            if (!silent) _snackbarMessage.value = status
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = false) {
+        if (_checkingUpdate.value) return
+        _checkingUpdate.value = true
+        viewModelScope.launch {
+            try {
+                val res = LinkoUpdateManager.fetchLatestConfig(appContext)
+                res.onSuccess { cfg ->
+                    if (cfg != null && LinkoUpdateManager.isUpdateAvailable(cfg)) {
+                        _availableUpdate.value = cfg
+                        _updateDownloadState.value = UpdateDownloadState.Idle
+                        _showUpdateDialog.value = true
+                    } else {
+                        _availableUpdate.value = null
+                        if (manual) {
+                            _snackbarMessage.value = "You're on the latest version (v${LinkoUpdateManager.CURRENT_VERSION_NAME})"
+                        }
+                    }
+                }.onFailure {
+                    if (manual) {
+                        _snackbarMessage.value = "Could not check for updates right now"
+                    }
+                }
+            } finally {
+                _checkingUpdate.value = false
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_availableUpdate.value != null) _showUpdateDialog.value = true
+        else checkForUpdates(manual = true)
+    }
+
+    fun dismissUpdateDialog() {
+        val cfg = _availableUpdate.value
+        if (cfg?.forceUpdate == true) return
+        _showUpdateDialog.value = false
+    }
+
+    fun startUpdateDownload() {
+        val cfg = _availableUpdate.value ?: return
+        if (_updateDownloadState.value is UpdateDownloadState.Downloading) return
+        _updateDownloadState.value = UpdateDownloadState.Downloading(0, 0L, -1L)
+        viewModelScope.launch {
+            val res = LinkoUpdateManager.downloadApk(appContext, cfg) { prog ->
+                _updateDownloadState.value = prog
+            }
+            res.onSuccess { apkFile ->
+                _updateDownloadState.value = UpdateDownloadState.ReadyToInstall(apkFile)
+                val launched = runCatching { LinkoUpdateManager.launchInstaller(appContext, apkFile) }.getOrDefault(false)
+                if (!launched) {
+                    _snackbarMessage.value = "Allow 'Install unknown apps' for LINKO, then tap Install Now"
+                }
+            }.onFailure { err ->
+                _updateDownloadState.value = UpdateDownloadState.Error(
+                    err.localizedMessage ?: "Download failed. Tap Open Link to download in browser."
+                )
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val ready = _updateDownloadState.value as? UpdateDownloadState.ReadyToInstall ?: return
+        val launched = runCatching { LinkoUpdateManager.launchInstaller(appContext, ready.file) }.getOrDefault(false)
+        if (!launched) {
+            _snackbarMessage.value = "Allow 'Install unknown apps' for LINKO, then tap Install Now"
+        }
+    }
+
+    fun openUpdateUrlInBrowser() {
+        val url = _availableUpdate.value?.downloadUrl ?: return
+        LinkoUpdateManager.openInBrowser(appContext, url)
+    }
+
+    private fun hashPin(pin: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(("linko_pin_v1:$pin").toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     fun renameHandle(newHandle: String, onDone: (Result<String>) -> Unit) {
@@ -328,9 +749,13 @@ class LinkoViewModel(
 
     fun startChatWith(peer: LookupResult, onOpened: (Conversation) -> Unit) {
         val me = _profile.value ?: return
+        if (_startingChat.value) return
+        _startingChat.value = true
         viewModelScope.launch {
             val res = chatRepo.openOrCreateDirectChat(me, peer)
+            _startingChat.value = false
             res.onSuccess { conv ->
+                insertOptimisticConversation(conv)
                 openConversation(conv.id)
                 onOpened(conv)
             }.onFailure { err ->
@@ -340,12 +765,159 @@ class LinkoViewModel(
     }
 
     // --- Messaging & Groups ---
-    fun sendTextMessage(conv: Conversation, text: String, replyToStatusId: String? = null) {
+    fun sendTextMessage(
+        conv: Conversation,
+        text: String,
+        replyToStatusId: String? = null,
+        replyToMessage: ChatMessage? = null,
+        replyToPreview: String? = null
+    ) {
         val me = _profile.value ?: return
         if (text.isBlank()) return
         viewModelScope.launch {
-            chatRepo.sendMessage(conv, me, "text", text.trim(), replyToStatusId = replyToStatusId)
-                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to send message." }
+            chatRepo.sendMessage(
+                conv = conv,
+                me = me,
+                messageType = "text",
+                plainText = text.trim(),
+                replyToStatusId = replyToStatusId,
+                replyToMessageId = replyToMessage?.id,
+                replyToSenderName = replyToMessage?.senderName,
+                replyToPreview = replyToPreview
+            ).onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to send message." }
+        }
+    }
+
+    fun editMessage(conv: Conversation, msg: ChatMessage, newText: String) {
+        if (newText.isBlank()) return
+        viewModelScope.launch {
+            chatRepo.editMessage(conv.id, conv, msg, newText)
+                .onSuccess { _snackbarMessage.value = "Message edited" }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Edit failed." }
+        }
+    }
+
+    fun unsendMessage(convId: String, msg: ChatMessage) {
+        viewModelScope.launch {
+            chatRepo.unsendMessage(convId, msg)
+                .onSuccess { _snackbarMessage.value = "Message unsent" }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not unsend." }
+        }
+    }
+
+    fun toggleStarMessage(convId: String, msg: ChatMessage) {
+        viewModelScope.launch {
+            val wasStarred = msg.starredByUids.contains(uid)
+            chatRepo.toggleStarMessage(convId, msg)
+                .onSuccess { _snackbarMessage.value = if (wasStarred) "Removed star" else "Message starred" }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to update star." }
+        }
+    }
+
+    fun sendPoll(conv: Conversation, question: String, options: List<String>) {
+        val me = _profile.value ?: return
+        viewModelScope.launch {
+            chatRepo.sendPoll(conv, me, question, options)
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not create poll." }
+        }
+    }
+
+    fun votePoll(convId: String, msg: ChatMessage, optionIndex: Int) {
+        viewModelScope.launch {
+            chatRepo.votePoll(convId, msg, optionIndex)
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Vote failed." }
+        }
+    }
+
+    fun pinMessage(convId: String, messageId: String?, preview: String?) {
+        viewModelScope.launch {
+            chatRepo.pinMessage(convId, messageId, preview)
+                .onSuccess { _snackbarMessage.value = if (messageId == null) "Message unpinned" else "Message pinned" }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Pin failed." }
+        }
+    }
+
+    fun togglePinChat(conv: Conversation) {
+        viewModelScope.launch {
+            chatRepo.toggleConvFlag(conv, "pinnedByUids", uid)
+                .onSuccess {
+                    _snackbarMessage.value = if (conv.pinnedByUids.contains(uid)) "Chat unpinned" else "Chat pinned"
+                }
+        }
+    }
+
+    fun toggleMuteChat(conv: Conversation) {
+        viewModelScope.launch {
+            chatRepo.toggleConvFlag(conv, "mutedByUids", uid)
+                .onSuccess {
+                    _snackbarMessage.value = if (conv.mutedByUids.contains(uid)) "Chat unmuted" else "Chat muted"
+                }
+        }
+    }
+
+    fun toggleHideChat(conv: Conversation) {
+        viewModelScope.launch {
+            chatRepo.toggleConvFlag(conv, "hiddenByUids", uid)
+                .onSuccess {
+                    _snackbarMessage.value = if (conv.hiddenByUids.contains(uid)) "Moved back to Chats" else "Chat moved to Hidden"
+                }
+        }
+    }
+
+    fun setDisappearingHours(convId: String, hours: Int) {
+        viewModelScope.launch {
+            chatRepo.setDisappearingHours(convId, hours)
+                .onSuccess {
+                    val label = when (hours) {
+                        24 -> "24 hours"
+                        168 -> "7 days"
+                        else -> "Off"
+                    }
+                    _snackbarMessage.value = "Disappearing messages: $label"
+                }
+        }
+    }
+
+    fun setGroupAdminsOnly(convId: String, adminsOnly: Boolean) {
+        viewModelScope.launch {
+            chatRepo.setGroupAdminsOnly(convId, adminsOnly)
+                .onSuccess {
+                    _snackbarMessage.value = if (adminsOnly) "Only admins can send messages" else "All members can send messages"
+                }
+        }
+    }
+
+    fun createOrGetGroupInvite(conv: Conversation, onDone: (Result<String>) -> Unit) {
+        viewModelScope.launch {
+            val res = chatRepo.createOrGetGroupInvite(conv)
+            res.onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not create invite." }
+            onDone(res)
+        }
+    }
+
+    fun joinGroupByInvite(code: String, onJoined: (String) -> Unit) {
+        val me = _profile.value ?: return
+        viewModelScope.launch {
+            chatRepo.joinGroupByInvite(code, me)
+                .onSuccess { convId ->
+                    _snackbarMessage.value = "Joined group"
+                    openConversation(convId)
+                    onJoined(convId)
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not join group." }
+        }
+    }
+
+    fun loadStarredMessages() {
+        val convs = _conversations.value
+        _loadingStarred.value = true
+        viewModelScope.launch {
+            val items = mutableListOf<StarredMessageItem>()
+            convs.forEach { conv ->
+                items.addAll(chatRepo.fetchStarredMessagesForConv(conv, uid))
+            }
+            _starredMessages.value = items.sortedByDescending { it.message.createdAt?.toDate()?.time ?: 0L }
+            _loadingStarred.value = false
         }
     }
 
@@ -354,6 +926,45 @@ class LinkoViewModel(
         viewModelScope.launch {
             chatRepo.sendMessage(conv, me, type, media.fileName, media = media, caption = caption)
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to send $type." }
+        }
+    }
+
+    fun sendVideoOrFileUri(conv: Conversation, type: String, meta: UriMediaMeta, caption: String?) {
+        val me = _profile.value ?: return
+        if (_uploadProgress.value != null) {
+            _snackbarMessage.value = "Another upload is already in progress."
+            return
+        }
+        _uploadProgress.value = 0.02f
+        viewModelScope.launch {
+            chatRepo.sendChunkedMediaMessage(
+                context = appContext,
+                conv = conv,
+                me = me,
+                messageType = type,
+                meta = meta,
+                caption = caption,
+                onProgress = { p -> _uploadProgress.value = p }
+            ).onFailure {
+                _snackbarMessage.value = it.localizedMessage ?: "Failed to upload $type."
+            }
+            _uploadProgress.value = null
+        }
+    }
+
+    fun openMessageMedia(context: Context, convId: String, msg: ChatMessage) {
+        viewModelScope.launch {
+            _snackbarMessage.value = "Loading ${msg.messageType}…"
+            val res = chatRepo.fetchMessageMediaFile(context, convId, msg, uid)
+            res.onSuccess { file ->
+                com.example.data.MediaUtils.openCachedFile(
+                    context,
+                    file,
+                    msg.mediaMime ?: if (msg.messageType == "video") "video/mp4" else "application/octet-stream"
+                )
+            }.onFailure {
+                _snackbarMessage.value = it.localizedMessage ?: "Could not load ${msg.messageType}."
+            }
         }
     }
 
@@ -395,11 +1006,19 @@ class LinkoViewModel(
         viewModelScope.launch { chatRepo.setTyping(conv, isTyping, enabled) }
     }
 
-    fun createGroup(name: String, desc: String, color: String, members: List<LookupResult>, onCreated: (Conversation) -> Unit) {
+    fun createGroup(
+        name: String,
+        desc: String,
+        color: String,
+        members: List<LookupResult>,
+        avatarBase64: String? = null,
+        onCreated: (Conversation) -> Unit
+    ) {
         val me = _profile.value ?: return
         viewModelScope.launch {
-            chatRepo.createGroupChat(me, name, desc, color, members)
+            chatRepo.createGroupChat(me, name, desc, color, members, avatarBase64)
                 .onSuccess { conv ->
+                    insertOptimisticConversation(conv)
                     openConversation(conv.id)
                     onCreated(conv)
                 }
@@ -407,9 +1026,16 @@ class LinkoViewModel(
         }
     }
 
-    fun updateGroupInfo(convId: String, name: String, desc: String, color: String) {
+    fun updateGroupInfo(
+        convId: String,
+        name: String,
+        desc: String,
+        color: String,
+        avatarBase64: String? = null,
+        removeAvatar: Boolean = false
+    ) {
         viewModelScope.launch {
-            chatRepo.updateGroupInfo(convId, name, desc, color)
+            chatRepo.updateGroupInfo(convId, name, desc, color, avatarBase64, removeAvatar)
                 .onSuccess { _snackbarMessage.value = "Group updated" }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to update group." }
         }
@@ -440,17 +1066,82 @@ class LinkoViewModel(
     }
 
     // --- Statuses ---
-    fun postStatus(type: String, text: String, bgColor: String, media: CompressedMedia?, onDone: () -> Unit = {}) {
+    fun postStatus(
+        type: String,
+        text: String,
+        bgColor: String,
+        media: CompressedMedia?,
+        customViewerIds: List<String>? = null,
+        onDone: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         val me = _profile.value ?: return
         viewModelScope.launch {
-            chatRepo.postStatus(me, type, text, bgColor, media)
+            chatRepo.postStatus(me, type, text, bgColor, media, customViewerIds)
                 .onSuccess {
                     _snackbarMessage.value = "Status published · expires in 24h"
                     onDone()
                 }
-                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not post status." }
+                .onFailure {
+                    val msg = it.localizedMessage ?: "Could not post status."
+                    _snackbarMessage.value = msg
+                    onError(msg)
+                }
         }
     }
+
+    fun postStatusVideoUri(
+        text: String,
+        bgColor: String,
+        meta: UriMediaMeta,
+        customViewerIds: List<String>? = null,
+        onDone: () -> Unit = {}
+    ) {
+        val me = _profile.value ?: return
+        if (_uploadProgress.value != null) {
+            _snackbarMessage.value = "Another upload is already in progress."
+            return
+        }
+        _uploadProgress.value = 0.02f
+        viewModelScope.launch {
+            chatRepo.postChunkedStatusVideo(
+                context = appContext,
+                me = me,
+                text = text,
+                bgColor = bgColor,
+                meta = meta,
+                customViewerIds = customViewerIds,
+                onProgress = { p -> _uploadProgress.value = p }
+            ).onSuccess {
+                _snackbarMessage.value = "Video status published · expires in 24h"
+                onDone()
+            }.onFailure {
+                _snackbarMessage.value = it.localizedMessage ?: "Could not publish video status."
+            }
+            _uploadProgress.value = null
+        }
+    }
+
+    fun recordStatusView(status: StatusUpdate) {
+        val me = _profile.value ?: return
+        if (status.authorUid == uid) return
+        viewModelScope.launch { chatRepo.recordStatusView(status, me) }
+    }
+
+    fun observeStatusViews(status: StatusUpdate?) {
+        statusViewsJob?.cancel()
+        _statusViews.value = emptyList()
+        if (status == null || status.authorUid != uid) return
+        statusViewsJob = viewModelScope.launch {
+            chatRepo.observeStatusViews(status.id, uid).collect { views ->
+                _statusViews.value = views
+                views.forEach { v -> ensureUserAvatar(v.viewerUid) }
+            }
+        }
+    }
+
+    suspend fun fetchStatusVideoFile(status: StatusUpdate): Result<File> =
+        chatRepo.fetchStatusVideoFile(appContext, status, uid)
 
     fun deleteStatus(statusId: String) {
         viewModelScope.launch {
@@ -595,8 +1286,15 @@ class LinkoViewModel(
     }
 
     override fun onCleared() {
+        if (LinkoNotificationState.activeConversationId == _selectedConversationId.value) {
+            LinkoNotificationState.activeConversationId = null
+        }
         messageJob?.cancel()
+        statusViewsJob?.cancel()
         timeoutJob?.cancel()
+        presenceHeartbeatJob?.cancel()
+        presenceJobs.values.forEach { it.cancel() }
+        presenceJobs.clear()
         LinkoCallService.stop(appContext)
         super.onCleared()
     }

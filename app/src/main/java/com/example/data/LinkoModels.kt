@@ -22,6 +22,12 @@ data class UserProfile(
     val typingIndicatorsEnabled: Boolean = true,
     val defaultTtl: Int = 5,
     val fcmToken: String? = null,
+    @get:com.google.firebase.firestore.PropertyName("isOnline")
+    @field:com.google.firebase.firestore.PropertyName("isOnline")
+    val online: Boolean = false,
+    @ServerTimestamp val lastSeenAt: Timestamp? = null,
+    val showLastSeen: Boolean = true,
+    val blockedUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -86,6 +92,15 @@ data class Conversation(
     val title: String = "",
     val description: String = "",
     val accentColor: String = "#EF4444",
+    val avatarBase64: String? = null,
+    val pinnedMessageId: String? = null,
+    val pinnedMessagePreview: String? = null,
+    val disappearingHours: Int = 0,
+    val adminsOnly: Boolean = false,
+    val inviteCode: String? = null,
+    val pinnedByUids: List<String> = emptyList(),
+    val mutedByUids: List<String> = emptyList(),
+    val hiddenByUids: List<String> = emptyList(),
     val lastPreview: String = "",
     val lastSenderUid: String = "",
     val lastMessageType: String = "text",
@@ -125,6 +140,7 @@ data class ChatMessage(
     val encrypted: Boolean = false,
     val ciphertext: String = "",
     val mediaBase64: String? = null,
+    val mediaChunkCount: Int? = null,
     val mediaMime: String? = null,
     val mediaName: String? = null,
     val mediaSizeBytes: Int? = null,
@@ -134,10 +150,26 @@ data class ChatMessage(
     val transport: String = "cloud",
     val forwarded: Boolean = false,
     val replyToStatusId: String? = null,
+    val replyToMessageId: String? = null,
+    val replyToSenderName: String? = null,
+    val replyToPreview: String? = null,
+    val edited: Boolean = false,
+    val deleted: Boolean = false,
     val reactions: Map<String, List<String>> = emptyMap(),
+    val pollQuestion: String? = null,
+    val pollOptions: List<String> = emptyList(),
+    val pollVotes: Map<String, List<String>> = emptyMap(),
+    val starredByUids: List<String> = emptyList(),
+    val deliveredByUids: List<String> = emptyList(),
     val readByUids: List<String> = emptyList(),
+    val expiresAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
-)
+) {
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val exp = expiresAt?.toDate()?.time ?: return false
+        return exp <= nowMs
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -152,7 +184,10 @@ data class StatusUpdate(
     val text: String = "",
     val bgColor: String = "#09090B",
     val mediaBase64: String? = null,
+    val mediaChunkCount: Int? = null,
     val mediaMime: String? = null,
+    val mediaName: String? = null,
+    val mediaSizeBytes: Int? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     val expiresAt: Timestamp? = null
 ) {
@@ -204,4 +239,59 @@ data class LookupResult(
     val bio: String = "",
     val avatarColor: String = "#EF4444",
     val avatarBase64: String? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StatusViewDoc(
+    @DocumentId val id: String = "",
+    val authorUid: String = "",
+    val viewerUid: String = "",
+    val viewerName: String = "",
+    val viewerHandle: String = "",
+    val viewerColor: String = "#EF4444",
+    @ServerTimestamp val viewedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class GroupInviteDoc(
+    @DocumentId val id: String = "",
+    val code: String = "",
+    val conversationId: String = "",
+    val title: String = "",
+    val accentColor: String = "#EF4444",
+    val createdBy: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class PeerPresence(
+    val online: Boolean = false,
+    val lastSeenAt: Timestamp? = null,
+    val showLastSeen: Boolean = true
+) {
+    fun isCurrentlyOnline(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!showLastSeen || !online) return false
+        val seenMs = lastSeenAt?.toDate()?.time ?: return false
+        return (nowMs - seenMs) <= 3 * 60 * 1000L
+    }
+}
+
+data class StarredMessageItem(
+    val conversationId: String,
+    val conversationTitle: String,
+    val message: ChatMessage,
+    val decryptedText: String
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AppUpdateConfig(
+    @DocumentId val id: String = "",
+    val latestVersionCode: Long = 0L,
+    val latestVersionName: String = "",
+    val releaseNotes: String = "",
+    val downloadUrl: String = "",
+    val forceUpdate: Boolean = false,
+    val sha256: String = ""
 )

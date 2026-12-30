@@ -35,23 +35,31 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.RadioButtonChecked
+import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +70,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,10 +97,15 @@ import com.example.ui.components.LinkoAvatar
 import com.example.ui.components.LinkoCard
 import com.example.ui.components.LinkoEmptyState
 import com.example.ui.components.LinkoEyebrow
+import com.example.ui.components.StatusDrawOverlayDialog
+import com.example.ui.components.StatusImageCropDialog
 import com.example.ui.theme.LinkoStatusBgColors
 import com.example.ui.theme.LinkoThemeTokens
 import com.example.ui.theme.parseHexColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val STATUS_REACTIONS = listOf("❤️", "😂", "😮", "😢", "👏", "🔥")
 
@@ -100,14 +114,17 @@ fun StatusScreen(viewModel: LinkoViewModel) {
     val c = LinkoThemeTokens.colors
     val myProfile by viewModel.profile.collectAsState()
     val statuses by viewModel.statuses.collectAsState()
+    val userAvatars by viewModel.userAvatars.collectAsState()
     val myUid = viewModel.uid
 
     var showComposer by remember { mutableStateOf(false) }
     var viewingGroup by remember { mutableStateOf<List<StatusUpdate>?>(null) }
 
     val myStatuses = remember(statuses, myUid) { statuses.filter { it.authorUid == myUid } }
-    val contactGroups = remember(statuses, myUid) {
-        statuses.filter { it.authorUid != myUid }.groupBy { it.authorUid }.values.toList()
+    val blockedUids = myProfile?.blockedUids ?: emptyList()
+    val contactGroups = remember(statuses, myUid, blockedUids) {
+        statuses.filter { it.authorUid != myUid && it.authorUid !in blockedUids }
+            .groupBy { it.authorUid }.values.toList()
     }
 
     Column(
@@ -211,6 +228,7 @@ fun StatusScreen(viewModel: LinkoViewModel) {
                                 displayName = first.authorName,
                                 colorHex = first.authorColor,
                                 size = 50.dp,
+                                avatarBase64 = userAvatars[first.authorUid],
                                 showStatusRing = true
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -244,6 +262,7 @@ fun StatusScreen(viewModel: LinkoViewModel) {
         FullscreenStoryViewer(
             stories = group,
             isMine = group.firstOrNull()?.authorUid == myUid,
+            viewModel = viewModel,
             onDismiss = { viewingGroup = null },
             onDelete = { s ->
                 viewModel.deleteStatus(s.id)
@@ -263,22 +282,64 @@ private fun StatusComposerDialog(
 ) {
     val c = LinkoThemeTokens.colors
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
     var bgColor by remember { mutableStateOf(LinkoStatusBgColors[2]) }
     var media by remember { mutableStateOf<CompressedMedia?>(null) }
     var statusType by remember { mutableStateOf("text") }
+    var originalPhotoBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var selectedVideoMeta by remember { mutableStateOf<com.example.data.UriMediaMeta?>(null) }
+    var showCropper by remember { mutableStateOf(false) }
+    var showDrawEditor by remember { mutableStateOf(false) }
+    var isLoadingPhoto by remember { mutableStateOf(false) }
+    var photoError by remember { mutableStateOf<String?>(null) }
+    // Privacy: 0 = All contacts, 1 = Only selected, 2 = Exclude selected
+    var privacyMode by remember { mutableIntStateOf(0) }
+    val selectedUids = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+    val conversations by viewModel.conversations.collectAsState()
+    val myProfile by viewModel.profile.collectAsState()
+    val directContacts = remember(conversations, viewModel.uid) {
+        conversations.filter { it.type == "direct" }
+            .map { it.peerUid(viewModel.uid) to it.displayTitle(viewModel.uid) }
+            .distinctBy { it.first }
+    }
+    val uploadProgress by viewModel.uploadProgress.collectAsState()
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            val comp = MediaUtils.compressImageUriToBase64(context, uri, maxDimension = 720, quality = 70, maxBytes = 150_000)
-            if (comp != null) { media = comp; statusType = "image" }
+            isLoadingPhoto = true
+            photoError = null
+            scope.launch {
+                val decoded = withContext(Dispatchers.IO) {
+                    MediaUtils.decodeImageUriBitmap(context, uri, maxDimension = 2560)
+                }
+                isLoadingPhoto = false
+                if (decoded != null) {
+                    selectedVideoMeta = null
+                    originalPhotoBitmap = decoded
+                    showCropper = true
+                } else {
+                    val msg = "Could not load selected image. Try another photo."
+                    photoError = msg
+                    viewModel.showToast(msg)
+                }
+            }
         }
     }
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            val comp = MediaUtils.readFileUriToBase64(context, uri, maxBytes = 340_000)
-            if (comp != null) { media = comp; statusType = "video" }
-            else viewModel.showToast("Video exceeds compact cloud limit (340 KB).")
+            photoError = null
+            val meta = MediaUtils.queryUriMeta(context, uri, defaultName = "status.mp4")
+            if (meta != null && meta.sizeBytes <= MediaUtils.MAX_CHUNKED_MEDIA_BYTES) {
+                selectedVideoMeta = meta
+                media = null
+                originalPhotoBitmap = null
+                statusType = "video"
+            } else {
+                val msg = "Video exceeds maximum 20 MB limit."
+                photoError = msg
+                viewModel.showToast(msg)
+            }
         }
     }
 
@@ -287,11 +348,14 @@ private fun StatusComposerDialog(
         containerColor = c.surface,
         title = { Text("New 24h Status", color = c.textPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
+                        .height(170.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(parseHexColor(bgColor)),
                     contentAlignment = Alignment.Center
@@ -299,17 +363,93 @@ private fun StatusComposerDialog(
                     val bmp = remember(media?.base64) {
                         if (statusType == "image") MediaUtils.decodeBase64ToBitmap(media?.base64) else null
                     }
-                    if (bmp != null) {
-                        Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    if (isLoadingPhoto) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                color = Color.White,
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.5.dp
+                            )
+                            Text("Loading image…", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                        }
+                    } else if (bmp != null) {
+                        Image(bmp.asImageBitmap(), "Status photo preview", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showDrawEditor = true },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = Color.Black.copy(alpha = 0.58f),
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier.testTag("status_draw_button")
+                            ) {
+                                Icon(Icons.Outlined.Brush, contentDescription = "Draw on photo", modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Draw", style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (originalPhotoBitmap != null) {
+                                OutlinedButton(
+                                    onClick = { showCropper = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = Color.Black.copy(alpha = 0.58f),
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.testTag("status_recrop_button")
+                                ) {
+                                    Icon(Icons.Outlined.Crop, contentDescription = "Crop photo", modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Crop", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
                     } else {
                         Text(
-                            text.ifBlank { if (statusType == "video") "Video attached" else "Preview" },
+                            text.ifBlank {
+                                if (statusType == "video" && selectedVideoMeta != null) {
+                                    "Video ready · ${MediaUtils.formatBytes(selectedVideoMeta!!.sizeBytes)}"
+                                } else "Preview"
+                            },
                             color = Color.White,
                             style = MaterialTheme.typography.titleLarge,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(16.dp)
                         )
                     }
+                }
+                photoError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.accent
+                    )
+                }
+                if (uploadProgress != null) {
+                    val pct = ((uploadProgress ?: 0f) * 100).toInt().coerceIn(1, 100)
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { uploadProgress ?: 0f },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                        color = c.accent,
+                        trackColor = c.surfaceHigh
+                    )
+                    Text(
+                        "Uploading video… $pct%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.accent
+                    )
                 }
                 OutlinedTextField(
                     value = text,
@@ -351,28 +491,124 @@ private fun StatusComposerDialog(
                         Text("Video")
                     }
                 }
+
+                // Status Privacy Selector
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Who can see this", style = MaterialTheme.typography.labelMedium, color = c.textSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("All", "Only", "Exclude").forEachIndexed { mode, label ->
+                            FilterChip(
+                                selected = privacyMode == mode,
+                                onClick = { privacyMode = mode },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    if (privacyMode != 0 && directContacts.isNotEmpty()) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            directContacts.take(6).forEach { (peerUid, peerName) ->
+                                val checked = peerUid in selectedUids
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (checked) selectedUids.remove(peerUid) else selectedUids.add(peerUid)
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = {
+                                            if (it) { if (peerUid !in selectedUids) selectedUids.add(peerUid) }
+                                            else selectedUids.remove(peerUid)
+                                        }
+                                    )
+                                    Text(peerName, style = MaterialTheme.typography.bodySmall, color = c.textPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    if (text.isNotBlank() || media != null) {
-                        viewModel.postStatus(statusType, text, bgColor, media, onDone = onDismiss)
+                    val allContacts = myProfile?.contactUids ?: emptyList()
+                    val customViewers: List<String>? = when (privacyMode) {
+                        1 -> selectedUids.toList()
+                        2 -> allContacts.filter { it !in selectedUids }
+                        else -> null
+                    }
+                    val vMeta = selectedVideoMeta
+                    if (statusType == "video" && vMeta != null) {
+                        viewModel.postStatusVideoUri(text, bgColor, vMeta, customViewerIds = customViewers, onDone = onDismiss)
+                    } else if (text.isNotBlank() || media != null) {
+                        photoError = null
+                        viewModel.postStatus(
+                            type = statusType,
+                            text = text,
+                            bgColor = bgColor,
+                            media = media,
+                            customViewerIds = customViewers,
+                            onDone = onDismiss,
+                            onError = { err -> photoError = err }
+                        )
                     }
                 },
+                enabled = uploadProgress == null && !isLoadingPhoto,
                 colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White)
-            ) { Text("Publish") }
+            ) { Text(if (uploadProgress != null) "Uploading…" else "Publish") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel", color = c.textSecondary) }
         }
     )
+
+    val cropSource = originalPhotoBitmap
+    if (showCropper && cropSource != null) {
+        StatusImageCropDialog(
+            sourceBitmap = cropSource,
+            onCancel = { showCropper = false },
+            onCropped = { croppedBmp ->
+                showCropper = false
+                isLoadingPhoto = true
+                photoError = null
+                scope.launch {
+                    val compressed = withContext(Dispatchers.IO) {
+                        MediaUtils.compressBitmapToBase64(
+                            bitmap = croppedBmp,
+                            maxDimension = 2048,
+                            quality = 90,
+                            maxBytes = 580_000,
+                            fileName = "status.jpg"
+                        )
+                    }
+                    isLoadingPhoto = false
+                    statusType = "image"
+                    media = compressed
+                }
+            }
+        )
+    }
+
+    if (showDrawEditor && media != null) {
+        StatusDrawOverlayDialog(
+            sourceMedia = media!!,
+            onDismiss = { showDrawEditor = false },
+            onApply = { updated ->
+                media = updated
+                showDrawEditor = false
+            }
+        )
+    }
 }
 
 @Composable
 private fun FullscreenStoryViewer(
     stories: List<StatusUpdate>,
     isMine: Boolean,
+    viewModel: LinkoViewModel,
     onDismiss: () -> Unit,
     onDelete: (StatusUpdate) -> Unit,
     onSendReactionOrReply: (StatusUpdate, String) -> Unit
@@ -382,14 +618,36 @@ private fun FullscreenStoryViewer(
     var replyText by remember { mutableStateOf("") }
     var isTyping by remember { mutableStateOf(false) }
     var burstEmoji by remember { mutableStateOf<String?>(null) }
+    var videoFile by remember { mutableStateOf<java.io.File?>(null) }
+    var videoLoading by remember { mutableStateOf(false) }
+    var showViewersSheet by remember { mutableStateOf(false) }
+    val statusViews by viewModel.statusViews.collectAsState()
+    val storyAvatars by viewModel.userAvatars.collectAsState()
 
     val current = stories.getOrNull(index) ?: return
 
-    LaunchedEffect(index, isTyping) {
-        if (!isTyping) {
+    LaunchedEffect(current.id, current.statusType) {
+        videoFile = null
+        if (isMine) {
+            viewModel.observeStatusViews(current)
+        } else {
+            viewModel.recordStatusView(current)
+        }
+        if (current.statusType == "video") {
+            videoLoading = true
+            val res = viewModel.fetchStatusVideoFile(current)
+            videoFile = res.getOrNull()
+            videoLoading = false
+        } else {
+            videoLoading = false
+        }
+    }
+
+    LaunchedEffect(index, isTyping, videoLoading, showViewersSheet) {
+        if (!isTyping && !videoLoading && !showViewersSheet) {
             while (progress < 1f) {
                 delay(60L)
-                progress += 0.012f
+                progress += if (current.statusType == "video") 0.004f else 0.012f
             }
             if (index < stories.lastIndex) {
                 index++
@@ -432,8 +690,37 @@ private fun FullscreenStoryViewer(
             val bmp = remember(current.mediaBase64) {
                 if (current.statusType == "image") MediaUtils.decodeBase64ToBitmap(current.mediaBase64) else null
             }
-            if (bmp != null) {
-                Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (current.statusType == "video") {
+                val vf = videoFile
+                if (vf != null) {
+                    androidx.compose.ui.viewinterop.AndroidView(
+                        factory = { ctx ->
+                            android.widget.VideoView(ctx).apply {
+                                tag = vf.absolutePath
+                                setVideoURI(android.net.Uri.fromFile(vf))
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = true
+                                    start()
+                                }
+                            }
+                        },
+                        update = { vv ->
+                            if (vv.tag != vf.absolutePath) {
+                                vv.tag = vf.absolutePath
+                                vv.setVideoURI(android.net.Uri.fromFile(vf))
+                                vv.start()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize().align(Alignment.Center)
+                    )
+                } else if (videoLoading) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        color = Color.White,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+            } else if (bmp != null) {
+                Image(bmp.asImageBitmap(), "Status photo", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             }
 
             // Center text
@@ -497,7 +784,13 @@ private fun FullscreenStoryViewer(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LinkoAvatar(current.authorName, current.authorColor, size = 38.dp)
+                    val storyAvatars by viewModel.userAvatars.collectAsState()
+                    LinkoAvatar(
+                        displayName = current.authorName,
+                        colorHex = current.authorColor,
+                        size = 38.dp,
+                        avatarBase64 = storyAvatars[current.authorUid]
+                    )
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(current.authorName, style = MaterialTheme.typography.titleMedium, color = Color.White)
@@ -518,8 +811,28 @@ private fun FullscreenStoryViewer(
                 }
             }
 
-            // Bottom quick reactions + encrypted reply bar for other users' statuses
-            if (!isMine) {
+            // Bottom Seen by N button for own status
+            if (isMine) {
+                Surface(
+                    onClick = { showViewersSheet = true },
+                    shape = RoundedCornerShape(22.dp),
+                    color = Color.Black.copy(alpha = 0.62f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 24.dp)
+                        .testTag("status_viewers_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Outlined.RemoveRedEye, contentDescription = "Viewers", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Text("Seen by ${statusViews.size}", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            } else {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -579,6 +892,50 @@ private fun FullscreenStoryViewer(
                 }
             }
         }
+    }
+
+    if (showViewersSheet) {
+        val c = LinkoThemeTokens.colors
+        AlertDialog(
+            onDismissRequest = { showViewersSheet = false },
+            containerColor = c.surface,
+            title = { Text("Seen by ${statusViews.size}", color = c.textPrimary) },
+            text = {
+                if (statusViews.isEmpty()) {
+                    Text("No views yet.", color = c.textSecondary)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        statusViews.forEach { v ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                LinkoAvatar(
+                                    displayName = v.viewerName,
+                                    colorHex = v.viewerColor,
+                                    size = 36.dp,
+                                    avatarBase64 = storyAvatars[v.viewerUid]
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(v.viewerName, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                                    Text("@${v.viewerHandle}", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                                }
+                                Text(
+                                    v.viewedAt?.toDate()?.let {
+                                        java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(it)
+                                    }.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.textTertiary
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showViewersSheet = false }) { Text("Close", color = c.textSecondary) }
+            }
+        )
     }
 }
 

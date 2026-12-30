@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CallMissed
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -27,16 +33,28 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -47,26 +65,39 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.Conversation
 import com.example.data.LookupResult
+import com.example.data.MediaUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.LinkoViewModel
+import com.example.ui.components.AppLockOverlay
+import com.example.ui.components.CallHistoryDialog
 import com.example.ui.components.DotMatrixDivider
+import com.example.ui.components.JoinGroupByCodeDialog
 import com.example.ui.components.LinkoAvatar
 import com.example.ui.components.LinkoCard
 import com.example.ui.components.LinkoEmptyState
 import com.example.ui.components.LinkoEyebrow
 import com.example.ui.components.LinkoLogoMark
+import com.example.ui.components.PeoplePresenceDialog
+import com.example.ui.components.PresencePersonEntry
+import com.example.ui.components.StarredMessagesDialog
 import com.example.ui.theme.LinkoAvatarColors
 import com.example.ui.theme.LinkoThemeTokens
+import com.example.ui.theme.SignalGreen
 import com.example.ui.theme.parseHexColor
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -81,27 +112,78 @@ fun ChatsScreen(
 ) {
     val c = LinkoThemeTokens.colors
     val conversations by viewModel.conversations.collectAsState()
+    val userAvatars by viewModel.userAvatars.collectAsState()
+    val peerPresenceMap by viewModel.peerPresence.collectAsState()
+    val unreadCounts by viewModel.unreadCounts.collectAsState()
+    val starredItems by viewModel.starredMessages.collectAsState()
+    val loadingStarred by viewModel.loadingStarred.collectAsState()
+    val appLockPinHash by viewModel.appLockPinHash.collectAsState()
+    val myProfile by viewModel.profile.collectAsState()
     val calls by viewModel.calls.collectAsState()
     val dismissedMissedId by viewModel.dismissedMissedCallId.collectAsState()
     val myUid = viewModel.uid
 
     var searchQuery by remember { mutableStateOf("") }
     var showCreateGroup by remember { mutableStateOf(false) }
+    var showJoinGroup by remember { mutableStateOf(false) }
+    var showCallHistory by remember { mutableStateOf(false) }
+    var showStarred by remember { mutableStateOf(false) }
+    var showPeoplePresence by remember { mutableStateOf(false) }
+    var showHiddenFolder by remember { mutableStateOf(false) }
+    var showHiddenPinPrompt by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<Conversation?>(null) }
 
-    val latestMissedCall = remember(calls, dismissedMissedId, myUid) {
+    val blockedUids = myProfile?.blockedUids ?: emptyList()
+
+    val presencePeople = remember(conversations, peerPresenceMap, userAvatars, blockedUids, myUid) {
+        val byUid = linkedMapOf<String, PresencePersonEntry>()
+        conversations.forEach { conv ->
+            conv.memberUids.filter { it != myUid && it !in blockedUids }.forEach { peerUid ->
+                val existing = byUid[peerUid]
+                val dmId = if (conv.type == "direct") conv.id else existing?.directConversationId
+                if (existing == null || (dmId != null && existing.directConversationId == null)) {
+                    byUid[peerUid] = PresencePersonEntry(
+                        uid = peerUid,
+                        name = conv.memberNames[peerUid]?.ifBlank { null } ?: existing?.name ?: peerUid.take(8),
+                        handle = conv.memberHandles[peerUid].orEmpty().ifBlank { existing?.handle.orEmpty() },
+                        colorHex = conv.memberColors[peerUid] ?: existing?.colorHex ?: conv.accentColor,
+                        avatarBase64 = userAvatars[peerUid] ?: existing?.avatarBase64,
+                        directConversationId = dmId,
+                        presence = peerPresenceMap[peerUid]
+                    )
+                }
+            }
+        }
+        byUid.values.toList()
+    }
+    val onlineCount = presencePeople.count { it.presence?.isCurrentlyOnline() == true }
+
+    val latestMissedCall = remember(calls, dismissedMissedId, myUid, blockedUids) {
         calls.firstOrNull {
-            it.status == "missed" && it.calleeUid == myUid && it.id != dismissedMissedId
+            it.status == "missed" && it.calleeUid == myUid && it.callerUid !in blockedUids && it.id != dismissedMissedId
         }
     }
 
-    val filtered = remember(conversations, searchQuery, myUid) {
+    val hiddenCount = remember(conversations, myUid) {
+        conversations.count { myUid in it.hiddenByUids }
+    }
+
+    val filtered = remember(conversations, searchQuery, myUid, showHiddenFolder, blockedUids) {
         val q = searchQuery.trim().lowercase()
-        if (q.isBlank()) conversations
-        else conversations.filter {
+        val scoped = conversations.filter { conv ->
+            val isHidden = myUid in conv.hiddenByUids
+            val isBlockedDirect = conv.type == "direct" && conv.peerUid(myUid) in blockedUids
+            !isBlockedDirect && (if (showHiddenFolder) isHidden else !isHidden)
+        }
+        val searched = if (q.isBlank()) scoped
+        else scoped.filter {
             it.displayTitle(myUid).lowercase().contains(q) ||
                 it.displayHandle(myUid).lowercase().contains(q)
         }
+        searched.sortedWith(
+            compareByDescending<Conversation> { myUid in it.pinnedByUids }
+                .thenByDescending { it.lastMessageAt?.toDate()?.time ?: 0L }
+        )
     }
 
     Column(
@@ -159,7 +241,74 @@ fun ChatsScreen(
                 .testTag("chats_search_input")
         )
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
+
+        // Quick Tools Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = false,
+                onClick = { showPeoplePresence = true },
+                leadingIcon = {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (onlineCount > 0) SignalGreen else c.textTertiary)
+                    )
+                },
+                label = { Text("Online ($onlineCount)", style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.testTag("chip_online_people")
+            )
+            FilterChip(
+                selected = false,
+                onClick = { showCallHistory = true },
+                leadingIcon = { Icon(Icons.Outlined.History, null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Calls", style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.testTag("chip_call_history")
+            )
+            FilterChip(
+                selected = false,
+                onClick = {
+                    viewModel.loadStarredMessages()
+                    showStarred = true
+                },
+                leadingIcon = { Icon(Icons.Outlined.StarBorder, null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Starred", style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.testTag("chip_starred")
+            )
+            FilterChip(
+                selected = false,
+                onClick = { showJoinGroup = true },
+                leadingIcon = { Icon(Icons.Outlined.Key, null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Join Code", style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.testTag("chip_join_group")
+            )
+            if (hiddenCount > 0 || showHiddenFolder) {
+                FilterChip(
+                    selected = showHiddenFolder,
+                    onClick = {
+                        if (showHiddenFolder) {
+                            showHiddenFolder = false
+                        } else if (appLockPinHash.isNotBlank()) {
+                            showHiddenPinPrompt = true
+                        } else {
+                            showHiddenFolder = true
+                        }
+                    },
+                    leadingIcon = { Icon(Icons.Outlined.VisibilityOff, null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Hidden ($hiddenCount)", style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier.testTag("chip_hidden_chats")
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
 
         // Missed Calls Banner with 1-tap Call Back
         if (latestMissedCall != null) {
@@ -261,6 +410,12 @@ fun ChatsScreen(
                 items(filtered, key = { it.id }) { conv ->
                     val otherTyping = conv.typingUids.any { it != myUid }
                     val timeLabel = conv.lastMessageAt?.toDate()?.let { formatShortTime(it) }.orEmpty()
+                    val isPinned = myUid in conv.pinnedByUids
+                    val isMuted = myUid in conv.mutedByUids
+                    val isHidden = myUid in conv.hiddenByUids
+                    val unread = unreadCounts[conv.id] ?: 0
+                    var menuOpen by remember { mutableStateOf(false) }
+
                     LinkoCard(
                         onClick = { onOpenConversation(conv.id) },
                         cornerRadius = 16.dp,
@@ -271,31 +426,59 @@ fun ChatsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            LinkoAvatar(
-                                displayName = conv.displayTitle(myUid),
-                                colorHex = conv.displayColor(myUid),
-                                size = 48.dp,
-                                badgeIcon = if (conv.type == "group") Icons.Outlined.Groups else null
-                            )
+                            val peerUid = if (conv.type == "direct") conv.peerUid(myUid) else ""
+                            val rowAvatar = if (conv.type == "group") conv.avatarBase64 else userAvatars[peerUid]
+                            val rowPresence = if (conv.type == "direct") peerPresenceMap[peerUid] else null
+                            val rowOnline = rowPresence?.isCurrentlyOnline() == true
+                            Box {
+                                LinkoAvatar(
+                                    displayName = conv.displayTitle(myUid),
+                                    colorHex = conv.displayColor(myUid),
+                                    size = 48.dp,
+                                    avatarBase64 = rowAvatar,
+                                    badgeIcon = if (conv.type == "group") Icons.Outlined.Groups else null
+                                )
+                                if (conv.type == "direct" && rowPresence?.showLastSeen != false) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .clip(CircleShape)
+                                            .background(if (rowOnline) SignalGreen else c.textTertiary)
+                                            .border(2.dp, c.surface, CircleShape)
+                                    )
+                                }
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = conv.displayTitle(myUid),
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = c.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (isPinned) {
+                                            Icon(Icons.Outlined.PushPin, contentDescription = "Pinned", tint = c.accent, modifier = Modifier.size(13.dp))
+                                        }
+                                        Text(
+                                            text = conv.displayTitle(myUid),
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = c.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (isMuted) {
+                                            Icon(Icons.Outlined.NotificationsOff, contentDescription = "Muted", tint = c.textTertiary, modifier = Modifier.size(13.dp))
+                                        }
+                                    }
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         text = timeLabel,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = c.textTertiary
+                                        color = if (unread > 0) c.accent else c.textTertiary
                                     )
                                 }
                                 Spacer(Modifier.height(3.dp))
@@ -319,18 +502,60 @@ fun ChatsScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    if (unread > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(if (isMuted) c.textTertiary else c.accent)
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (unread > 99) "99+" else unread.toString(),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            IconButton(
-                                onClick = { deleteCandidate = conv },
-                                modifier = Modifier.testTag("delete_chat_${conv.id}")
-                            ) {
-                                Icon(
-                                    Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Delete chat",
-                                    tint = c.textTertiary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            Box {
+                                IconButton(
+                                    onClick = { menuOpen = true },
+                                    modifier = Modifier.testTag("chat_menu_${conv.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.MoreVert,
+                                        contentDescription = "Chat options",
+                                        tint = c.textTertiary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuOpen,
+                                    onDismissRequest = { menuOpen = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (isPinned) "Unpin chat" else "Pin chat") },
+                                        leadingIcon = { Icon(Icons.Outlined.PushPin, null, Modifier.size(18.dp)) },
+                                        onClick = { menuOpen = false; viewModel.togglePinChat(conv) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isMuted) "Unmute" else "Mute") },
+                                        leadingIcon = { Icon(Icons.Outlined.NotificationsOff, null, Modifier.size(18.dp)) },
+                                        onClick = { menuOpen = false; viewModel.toggleMuteChat(conv) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isHidden) "Unhide chat" else "Hide chat") },
+                                        leadingIcon = { Icon(Icons.Outlined.VisibilityOff, null, Modifier.size(18.dp)) },
+                                        onClick = { menuOpen = false; viewModel.toggleHideChat(conv) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete chat", color = c.accent) },
+                                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = c.accent, modifier = Modifier.size(18.dp)) },
+                                        onClick = { menuOpen = false; deleteCandidate = conv }
+                                    )
+                                }
                             }
                         }
                     }
@@ -346,6 +571,69 @@ fun ChatsScreen(
             onCreated = { conv ->
                 showCreateGroup = false
                 onOpenConversation(conv.id)
+            }
+        )
+    }
+
+    if (showJoinGroup) {
+        JoinGroupByCodeDialog(
+            onDismiss = { showJoinGroup = false },
+            onJoin = { code ->
+                viewModel.joinGroupByInvite(code) { convId ->
+                    onOpenConversation(convId)
+                }
+            }
+        )
+    }
+
+    if (showCallHistory) {
+        CallHistoryDialog(
+            myUid = myUid,
+            calls = calls,
+            userAvatars = userAvatars,
+            onDismiss = { showCallHistory = false },
+            onCallBack = { convId, callType ->
+                val conv = conversations.firstOrNull { it.id == convId }
+                if (conv != null) viewModel.startCall(conv, callType)
+                else viewModel.showToast("Open the chat first to call back.")
+            }
+        )
+    }
+
+    if (showStarred) {
+        StarredMessagesDialog(
+            items = starredItems,
+            isLoading = loadingStarred,
+            onDismiss = { showStarred = false },
+            onJumpToChat = onOpenConversation
+        )
+    }
+
+    if (showPeoplePresence) {
+        PeoplePresenceDialog(
+            people = presencePeople,
+            onOpenChat = { person ->
+                showPeoplePresence = false
+                if (!person.directConversationId.isNullOrBlank()) {
+                    onOpenConversation(person.directConversationId)
+                } else {
+                    onOpenFind()
+                }
+            },
+            onDismiss = { showPeoplePresence = false }
+        )
+    }
+
+    if (showHiddenPinPrompt) {
+        AppLockOverlay(
+            title = "Hidden Chats",
+            subtitle = "Enter your PIN to unlock hidden chats",
+            allowDismiss = true,
+            onDismiss = { showHiddenPinPrompt = false },
+            onVerifyPin = { viewModel.verifyAppLockPin(it) },
+            onUnlocked = {
+                showHiddenPinPrompt = false
+                showHiddenFolder = true
             }
         )
     }
@@ -384,19 +672,76 @@ private fun CreateGroupDialog(
     onCreated: (Conversation) -> Unit
 ) {
     val c = LinkoThemeTokens.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
     var desc by remember { mutableStateOf("") }
     var color by remember { mutableStateOf(LinkoAvatarColors.first()) }
+    var groupAvatarBase64 by remember { mutableStateOf<String?>(null) }
     var memberQuery by remember { mutableStateOf("") }
     var memberStatus by remember { mutableStateOf<String?>(null) }
     val addedMembers = remember { mutableStateListOf<LookupResult>() }
+
+    val groupPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val compressed = withContext(Dispatchers.IO) {
+                    MediaUtils.compressImageUriToBase64(context, uri, maxDimension = 1080, quality = 88, maxBytes = 520_000)
+                }
+                if (compressed != null) groupAvatarBase64 = compressed.base64
+                else viewModel.showToast("Could not load selected image.")
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = c.surface,
         title = { Text("New Group", color = c.textPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    LinkoAvatar(
+                        displayName = name.ifBlank { "Group" },
+                        colorHex = color,
+                        size = 56.dp,
+                        avatarBase64 = groupAvatarBase64,
+                        badgeIcon = Icons.Outlined.Groups,
+                        modifier = Modifier
+                            .clickable {
+                                groupPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                            .testTag("create_group_avatar_button")
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                groupPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (groupAvatarBase64 == null) "Add Group Photo" else "Change Photo")
+                        }
+                        if (groupAvatarBase64 != null) {
+                            TextButton(
+                                onClick = { groupAvatarBase64 = null },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            ) {
+                                Text("Remove photo", color = c.accent, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(60) },
@@ -452,6 +797,8 @@ private fun CreateGroupDialog(
                     ) { Text("Add") }
                 }
                 val lookupResult by viewModel.lookupResult.collectAsState()
+                val lookupBusy by viewModel.lookupBusy.collectAsState()
+                val lookupError by viewModel.lookupError.collectAsState()
                 lookupResult?.let { found ->
                     if (addedMembers.none { it.uid == found.uid } && found.uid != viewModel.uid) {
                         TextButton(onClick = {
@@ -464,7 +811,11 @@ private fun CreateGroupDialog(
                         }
                     }
                 }
-                if (!memberStatus.isNullOrBlank() && lookupResult == null) {
+                if (lookupBusy) {
+                    Text("Searching…", style = MaterialTheme.typography.bodySmall, color = c.textTertiary)
+                } else if (!lookupError.isNullOrBlank()) {
+                    Text(lookupError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = c.accent)
+                } else if (!memberStatus.isNullOrBlank() && lookupResult == null) {
                     Text(memberStatus.orEmpty(), style = MaterialTheme.typography.bodySmall, color = c.textTertiary)
                 }
                 if (addedMembers.isNotEmpty()) {
@@ -480,7 +831,7 @@ private fun CreateGroupDialog(
             Button(
                 onClick = {
                     if (name.isNotBlank()) {
-                        viewModel.createGroup(name, desc, color, addedMembers.toList(), onCreated)
+                        viewModel.createGroup(name, desc, color, addedMembers.toList(), groupAvatarBase64, onCreated)
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White)
@@ -496,8 +847,8 @@ internal fun formatShortTime(date: Date): String {
     val now = System.currentTimeMillis()
     val diff = now - date.time
     return if (diff < 24L * 60 * 60 * 1000) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
+        SimpleDateFormat("h:mm a", Locale.US).format(date)
     } else {
-        SimpleDateFormat("MMM d", Locale.getDefault()).format(date)
+        SimpleDateFormat("MMM d", Locale.US).format(date)
     }
 }

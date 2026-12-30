@@ -82,7 +82,7 @@ fun OnboardingProfileScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val compressed = MediaUtils.compressImageUriToBase64(context, uri, maxDimension = 360, quality = 68, maxBytes = 80_000)
+            val compressed = MediaUtils.compressImageUriToBase64(context, uri, maxDimension = 1080, quality = 88, maxBytes = 520_000)
             if (compressed != null) avatarBase64 = compressed.base64
         }
     }

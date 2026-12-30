@@ -30,14 +30,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AddAPhoto
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.ScreenshotMonitor
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,10 +72,13 @@ import androidx.core.content.ContextCompat
 import com.example.crypto.LinkoCrypto
 import com.example.data.MediaUtils
 import com.example.ui.LinkoViewModel
+import com.example.ui.components.CallHistoryDialog
 import com.example.ui.components.DotMatrixDivider
 import com.example.ui.components.LinkoAvatar
 import com.example.ui.components.LinkoCard
 import com.example.ui.components.LinkoEyebrow
+import com.example.ui.components.SetPinDialog
+import com.example.ui.components.StarredMessagesDialog
 import com.example.ui.theme.LinkoThemeTokens
 import com.example.ui.theme.SignalGreen
 
@@ -79,17 +88,28 @@ fun SettingsScreen(
     darkTheme: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
     onOpenQr: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onOpenConversation: (String) -> Unit = {}
 ) {
     val c = LinkoThemeTokens.colors
     val context = LocalContext.current
     val profile by viewModel.profile.collectAsState()
     val conversations by viewModel.conversations.collectAsState()
     val backupHint by viewModel.backupKeyHint.collectAsState()
+    val appLockPinHash by viewModel.appLockPinHash.collectAsState()
+    val blockScreenshots by viewModel.blockScreenshots.collectAsState()
+    val calls by viewModel.calls.collectAsState()
+    val userAvatars by viewModel.userAvatars.collectAsState()
+    val starredItems by viewModel.starredMessages.collectAsState()
+    val loadingStarred by viewModel.loadingStarred.collectAsState()
 
     var showEditProfile by remember { mutableStateOf(false) }
     var showRenameHandle by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showSetPin by remember { mutableStateOf(false) }
+    var showBlockedUsers by remember { mutableStateOf(false) }
+    var showCallHistory by remember { mutableStateOf(false) }
+    var showStarred by remember { mutableStateOf(false) }
     var generatedBackupKey by remember { mutableStateOf<String?>(null) }
 
     var notifGranted by remember {
@@ -100,10 +120,11 @@ fun SettingsScreen(
     }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notifGranted = granted
+        if (granted) viewModel.refreshPushToken(silent = true)
     }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            val comp = MediaUtils.compressImageUriToBase64(context, uri, maxDimension = 360, quality = 68, maxBytes = 80_000)
+            val comp = MediaUtils.compressImageUriToBase64(context, uri, maxDimension = 1080, quality = 88, maxBytes = 520_000)
             if (comp != null) viewModel.updateProfile(avatarBase64 = comp.base64)
         }
     }
@@ -226,7 +247,93 @@ fun SettingsScreen(
             }
         }
 
-        // Notifications & Call Alerts
+        // Privacy & Security Card
+        LinkoCard(contentPadding = PaddingValues(16.dp)) {
+            LinkoEyebrow(text = "Privacy & Security", dotColor = c.accent)
+            Spacer(Modifier.height(10.dp))
+            SettingsToggleRow(
+                title = "Online / Last Seen",
+                subtitle = "Share active status with contacts",
+                checked = p.showLastSeen,
+                onCheckedChange = { viewModel.updateProfile(showLastSeen = it) },
+                testTag = "show_last_seen_toggle"
+            )
+            DotMatrixDivider(Modifier.padding(vertical = 8.dp))
+            SettingsToggleRow(
+                title = "Block Screenshots",
+                subtitle = "Prevent captures & recent-app preview",
+                checked = blockScreenshots,
+                onCheckedChange = { viewModel.setBlockScreenshots(it) },
+                testTag = "block_screenshots_toggle"
+            )
+            DotMatrixDivider(Modifier.padding(vertical = 8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showSetPin = true }
+                    .padding(vertical = 4.dp)
+                    .testTag("settings_app_lock_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Outlined.Lock, null, tint = if (appLockPinHash.isNotBlank()) SignalGreen else c.textSecondary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("App Lock (4-Digit PIN)", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                    Text(
+                        if (appLockPinHash.isNotBlank()) "Enabled · locks on resume" else "Tap to set a PIN",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary
+                    )
+                }
+                Text(if (appLockPinHash.isNotBlank()) "Manage" else "Set", style = MaterialTheme.typography.labelMedium, color = c.accent)
+            }
+            DotMatrixDivider(Modifier.padding(vertical = 8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showBlockedUsers = true }
+                    .padding(vertical = 4.dp)
+                    .testTag("settings_blocked_users_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Outlined.Block, null, tint = c.textSecondary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Blocked Users", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                    Text("${p.blockedUids.size} blocked", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                }
+                Text("View", style = MaterialTheme.typography.labelMedium, color = c.accent)
+            }
+            DotMatrixDivider(Modifier.padding(vertical = 8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = {
+                        viewModel.loadStarredMessages()
+                        showStarred = true
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Outlined.StarBorder, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Starred")
+                }
+                OutlinedButton(
+                    onClick = { showCallHistory = true },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Outlined.History, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Call History")
+                }
+            }
+        }
+
+        // Notifications & Background Push Alerts
+        val pushEnabled by viewModel.pushNotificationsEnabled.collectAsState()
+        val hidePreviews by viewModel.hideNotificationPreviews.collectAsState()
+        val pushStatus by viewModel.pushStatusMessage.collectAsState()
         LinkoCard(contentPadding = PaddingValues(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -238,11 +345,11 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Outlined.Notifications, null, tint = if (notifGranted) SignalGreen else c.accent)
+                    Icon(Icons.Outlined.Notifications, null, tint = if (notifGranted && pushEnabled) SignalGreen else c.accent)
                     Column {
-                        Text("Call & Message Alerts", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                        Text("Call & Push Alerts", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
                         Text(
-                            if (notifGranted) "Active · full-screen incoming call ready" else "Permission needed for call alerts",
+                            if (notifGranted) pushStatus else "Permission needed for background alerts",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.textSecondary
                         )
@@ -251,8 +358,99 @@ fun SettingsScreen(
                 if (!notifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     Button(
                         onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("allow_notifications_button")
                     ) { Text("Allow") }
+                } else {
+                    TextButton(
+                        onClick = { viewModel.refreshPushToken(silent = false) },
+                        modifier = Modifier.testTag("refresh_push_token_button")
+                    ) { Text("Sync") }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            DotMatrixDivider()
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Background Push Alerts", style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
+                    Text("Notify for new messages, statuses & calls", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                }
+                Switch(
+                    checked = pushEnabled,
+                    onCheckedChange = { viewModel.setPushNotificationsEnabled(it) },
+                    modifier = Modifier.testTag("toggle_push_notifications")
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Hide Message Previews", style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
+                    Text("Off: show actual message text in alerts", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                }
+                Switch(
+                    checked = hidePreviews,
+                    onCheckedChange = { viewModel.setHideNotificationPreviews(it) },
+                    modifier = Modifier.testTag("toggle_hide_notif_previews")
+                )
+            }
+        }
+
+        // App Updates
+        val availableUpdate by viewModel.availableUpdate.collectAsState()
+        val checkingUpdate by viewModel.checkingUpdate.collectAsState()
+        LinkoCard(contentPadding = PaddingValues(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Outlined.SystemUpdate,
+                        null,
+                        tint = if (availableUpdate != null) SignalGreen else c.textSecondary
+                    )
+                    Column {
+                        Text("App Updates", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                        val subtitle = if (availableUpdate != null) {
+                            "v${availableUpdate!!.latestVersionName.ifBlank { availableUpdate!!.latestVersionCode.toString() }} ready to install"
+                        } else {
+                            "LINKO v${com.example.updates.LinkoUpdateManager.CURRENT_VERSION_NAME} (build ${com.example.updates.LinkoUpdateManager.CURRENT_VERSION_CODE})"
+                        }
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (availableUpdate != null) SignalGreen else c.textSecondary
+                        )
+                    }
+                }
+                if (availableUpdate != null) {
+                    Button(
+                        onClick = { viewModel.openUpdateDialog() },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White),
+                        modifier = Modifier.testTag("open_update_dialog_button")
+                    ) { Text("Update") }
+                } else {
+                    OutlinedButton(
+                        onClick = { viewModel.checkForUpdates(manual = true) },
+                        enabled = !checkingUpdate,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("check_updates_button")
+                    ) { Text(if (checkingUpdate) "Checking…" else "Check") }
                 }
             }
         }
@@ -439,6 +637,70 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel", color = c.textSecondary) }
             }
+        )
+    }
+
+    if (showSetPin) {
+        SetPinDialog(
+            hasExistingPin = appLockPinHash.isNotBlank(),
+            onDismiss = { showSetPin = false },
+            onSavePin = { pin -> viewModel.setAppLockPin(pin) },
+            onDisablePin = { viewModel.clearAppLockPin() }
+        )
+    }
+
+    if (showBlockedUsers) {
+        AlertDialog(
+            onDismissRequest = { showBlockedUsers = false },
+            containerColor = c.surface,
+            title = { Text("Blocked Users", color = c.textPrimary) },
+            text = {
+                if (p.blockedUids.isEmpty()) {
+                    Text("You haven't blocked anyone.", color = c.textSecondary)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        p.blockedUids.forEach { bUid ->
+                            val convMatch = conversations.firstOrNull { it.type == "direct" && it.peerUid(viewModel.uid) == bUid }
+                            val label = convMatch?.displayTitle(viewModel.uid) ?: "User ${bUid.take(6)}"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(label, color = c.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                                TextButton(onClick = { viewModel.unblockUser(bUid) }) {
+                                    Text("Unblock", color = c.accent)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBlockedUsers = false }) { Text("Done", color = c.textSecondary) }
+            }
+        )
+    }
+
+    if (showCallHistory) {
+        CallHistoryDialog(
+            myUid = viewModel.uid,
+            calls = calls,
+            userAvatars = userAvatars,
+            onDismiss = { showCallHistory = false },
+            onCallBack = { convId, callType ->
+                val conv = conversations.firstOrNull { it.id == convId }
+                if (conv != null) viewModel.startCall(conv, callType)
+            }
+        )
+    }
+
+    if (showStarred) {
+        StarredMessagesDialog(
+            items = starredItems,
+            isLoading = loadingStarred,
+            onDismiss = { showStarred = false },
+            onJumpToChat = onOpenConversation
         )
     }
 }

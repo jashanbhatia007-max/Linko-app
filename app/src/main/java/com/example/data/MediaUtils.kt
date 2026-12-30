@@ -5,12 +5,14 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.Log
 import androidx.core.content.FileProvider
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -32,39 +34,36 @@ data class ParsedLinkoQr(
     val handle: String?
 )
 
+data class UriMediaMeta(
+    val uri: Uri,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long
+)
+
 object MediaUtils {
+    const val INLINE_MAX_BYTES: Int = 600_000
+    const val CHUNK_RAW_BYTES: Int = 500_000
+    const val MAX_CHUNKED_MEDIA_BYTES: Long = 20L * 1024L * 1024L // 20 MB
 
     fun compressImageUriToBase64(
         context: Context,
         uri: Uri,
-        maxDimension: Int = 720,
-        quality: Int = 72,
-        maxBytes: Int = 110_000
+        maxDimension: Int = 2048,
+        quality: Int = 90,
+        maxBytes: Int = 580_000
     ): CompressedMedia? {
         return try {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-            val original = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            val scale = min(1f, maxDimension.toFloat() / maxOf(original.width, original.height).toFloat())
-            val targetW = (original.width * scale).toInt().coerceAtLeast(1)
-            val targetH = (original.height * scale).toInt().coerceAtLeast(1)
-            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(original, targetW, targetH, true) else original
-
-            var q = quality
-            var jpegBytes: ByteArray
-            do {
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
-                jpegBytes = out.toByteArray()
-                q -= 12
-            } while (jpegBytes.size > maxBytes && q >= 28)
-
-            val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-            CompressedMedia(
-                base64 = b64,
-                mimeType = "image/jpeg",
-                fileName = queryFileName(context, uri) ?: "photo.jpg",
-                sizeBytes = jpegBytes.size
+            val decoded = decodeImageUriBitmap(context, uri, maxDimension = maxDimension) ?: return null
+            compressBitmapToBase64(
+                bitmap = decoded,
+                maxDimension = maxDimension,
+                quality = quality,
+                maxBytes = maxBytes,
+                fileName = queryFileName(context, uri) ?: "photo.jpg"
             )
+        } catch (_: OutOfMemoryError) {
+            null
         } catch (_: Exception) {
             null
         }
@@ -72,27 +71,175 @@ object MediaUtils {
 
     fun compressBitmapToBase64(
         bitmap: Bitmap,
-        maxDimension: Int = 640,
-        quality: Int = 72
+        maxDimension: Int = 2048,
+        quality: Int = 90,
+        maxBytes: Int = 580_000,
+        fileName: String = "capture.jpg"
     ): CompressedMedia {
-        val scale = min(1f, maxDimension.toFloat() / maxOf(bitmap.width, bitmap.height).toFloat())
-        val scaled = if (scale < 1f) {
-            Bitmap.createScaledBitmap(
-                bitmap,
-                (bitmap.width * scale).toInt().coerceAtLeast(1),
-                (bitmap.height * scale).toInt().coerceAtLeast(1),
+        // Keep base64 comfortably under Firestore's 820,000-char rule & 1 MiB document limit
+        val effectiveMaxBytes = min(maxBytes, 585_000)
+        var current = run {
+            val scale = min(1f, maxDimension.toFloat() / maxOf(bitmap.width, bitmap.height).toFloat())
+            if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else bitmap
+        }
+
+        var jpeg = ByteArray(0)
+        var attempts = 0
+        while (attempts < 8) {
+            var q = quality
+            do {
+                val out = ByteArrayOutputStream()
+                current.compress(Bitmap.CompressFormat.JPEG, q, out)
+                jpeg = out.toByteArray()
+                q -= 10
+            } while (jpeg.size > effectiveMaxBytes && q >= 30)
+
+            if (jpeg.size <= effectiveMaxBytes || maxOf(current.width, current.height) <= 240) break
+
+            val shrink = 0.78f
+            current = Bitmap.createScaledBitmap(
+                current,
+                (current.width * shrink).toInt().coerceAtLeast(1),
+                (current.height * shrink).toInt().coerceAtLeast(1),
                 true
             )
-        } else bitmap
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-        val jpeg = out.toByteArray()
+            attempts++
+        }
+
+        val encoded = Base64.encodeToString(jpeg, Base64.NO_WRAP)
         return CompressedMedia(
-            base64 = Base64.encodeToString(jpeg, Base64.NO_WRAP),
+            base64 = encoded,
             mimeType = "image/jpeg",
-            fileName = "capture.jpg",
+            fileName = fileName.take(120),
             sizeBytes = jpeg.size
         )
+    }
+
+    fun decodeImageUriBitmap(context: Context, uri: Uri, maxDimension: Int = 2560): Bitmap? {
+        val targets = listOf(maxDimension, 1600, 1024).filter { it <= maxDimension }.distinct()
+        for (target in targets) {
+            // Strategy 1: API 28+ ImageDecoder (handles HEIC/HEIF/AVIF/WebP/PNG/JPEG + EXIF in one pass)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    val source = ImageDecoder.createSource(context.contentResolver, uri)
+                    val decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
+                        decoder.isMutableRequired = false
+                        val srcW = info.size.width
+                        val srcH = info.size.height
+                        val maxSide = maxOf(srcW, srcH)
+                        if (maxSide > target) {
+                            val scale = target.toFloat() / maxSide.toFloat()
+                            decoder.setTargetSize(
+                                (srcW * scale).toInt().coerceAtLeast(1),
+                                (srcH * scale).toInt().coerceAtLeast(1)
+                            )
+                        }
+                    }
+                    return decoded
+                } catch (oom: OutOfMemoryError) {
+                    Log.w("MediaUtils", "ImageDecoder OOM at ${target}px, retrying smaller", oom)
+                    continue
+                } catch (e: Exception) {
+                    Log.w("MediaUtils", "ImageDecoder failed (${e.javaClass.simpleName}: ${e.message}), trying file fallback")
+                }
+            }
+
+            // Strategy 2: Single-open temp file + BitmapFactory + ExifInterface fallback
+            val tempFile = try {
+                val f = File.createTempFile("linko_img_", ".tmp", context.cacheDir)
+                val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(f).use { output -> input.copyTo(output) }
+                    true
+                } ?: false
+                if (!copied || f.length() <= 0L) {
+                    f.delete()
+                    null
+                } else {
+                    f
+                }
+            } catch (e: Exception) {
+                Log.w("MediaUtils", "Could not copy image URI (${e.javaClass.simpleName}: ${e.message})")
+                null
+            }
+
+            if (tempFile != null) {
+                try {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        var sampleSize = 1
+                        while (
+                            bounds.outWidth / sampleSize > target ||
+                            bounds.outHeight / sampleSize > target
+                        ) {
+                            sampleSize *= 2
+                        }
+                        val opts = BitmapFactory.Options().apply {
+                            inSampleSize = sampleSize
+                            inPreferredConfig = Bitmap.Config.RGB_565
+                        }
+                        val raw = BitmapFactory.decodeFile(tempFile.absolutePath, opts)
+                        if (raw != null) {
+                            val exifRotation = try {
+                                val exif = android.media.ExifInterface(tempFile.absolutePath)
+                                when (
+                                    exif.getAttributeInt(
+                                        android.media.ExifInterface.TAG_ORIENTATION,
+                                        android.media.ExifInterface.ORIENTATION_NORMAL
+                                    )
+                                ) {
+                                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                                    else -> 0f
+                                }
+                            } catch (_: Exception) {
+                                0f
+                            }
+                            val rotated = if (exifRotation != 0f) rotateBitmap(raw, exifRotation) else raw
+                            val maxSide = maxOf(rotated.width, rotated.height)
+                            return if (maxSide > target) {
+                                val scale = target.toFloat() / maxSide.toFloat()
+                                Bitmap.createScaledBitmap(
+                                    rotated,
+                                    (rotated.width * scale).toInt().coerceAtLeast(1),
+                                    (rotated.height * scale).toInt().coerceAtLeast(1),
+                                    true
+                                )
+                            } else {
+                                rotated
+                            }
+                        }
+                    }
+                } catch (oom: OutOfMemoryError) {
+                    Log.w("MediaUtils", "BitmapFactory OOM at ${target}px, retrying smaller", oom)
+                } catch (e: Exception) {
+                    Log.w("MediaUtils", "BitmapFactory fallback failed (${e.javaClass.simpleName}: ${e.message})")
+                } finally {
+                    try {
+                        tempFile.delete()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    fun rotateBitmap(bitmap: Bitmap, degrees: Float): Bitmap {
+        val norm = ((degrees % 360f) + 360f) % 360f
+        if (norm == 0f) return bitmap
+        val matrix = android.graphics.Matrix().apply { postRotate(norm) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
 
     fun readFileUriToBase64(context: Context, uri: Uri, maxBytes: Int = 340_000): CompressedMedia? {
@@ -117,7 +264,10 @@ object MediaUtils {
         return try {
             val clean = base64.substringAfter("base64,", base64)
             val bytes = Base64.decode(clean, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        } catch (_: OutOfMemoryError) {
+            null
         } catch (_: Exception) {
             null
         }
@@ -217,9 +367,56 @@ object MediaUtils {
         }
     }
 
-    fun formatBytes(bytes: Int): String = when {
-        bytes < 1024 -> "$bytes B"
-        bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+    fun queryUriMeta(context: Context, uri: Uri, defaultName: String = "video.mp4"): UriMediaMeta? {
+        return try {
+            val mime = context.contentResolver.getType(uri) ?: "video/mp4"
+            var name: String? = null
+            var size = -1L
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !c.isNull(nameIdx)) name = c.getString(nameIdx)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) size = c.getLong(sizeIdx)
+                }
+            }
+            if (size <= 0L) {
+                size = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+            }
+            UriMediaMeta(
+                uri = uri,
+                fileName = name ?: defaultName,
+                mimeType = mime,
+                sizeBytes = size
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun openCachedFile(context: Context, file: File, mimeType: String) {
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Open ${file.name}"))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun formatBytes(bytes: Int): String = formatBytes(bytes.toLong())
+
+    fun formatBytes(bytes: Long): String = when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
         else -> String.format("%.1f MB", bytes / (1024f * 1024f))
     }
 }

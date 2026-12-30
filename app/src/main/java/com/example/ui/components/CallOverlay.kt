@@ -1,6 +1,12 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,9 +21,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CallEnd
+import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.Videocam
@@ -26,10 +34,12 @@ import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,19 +50,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import com.example.calls.LinkoWebRtcManager
 import com.example.data.IncomingCall
 import com.example.ui.LinkoViewModel
 import com.example.ui.theme.LinkoRed
 import com.example.ui.theme.SignalGreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
+import java.util.Locale
 
 @Composable
 fun CallOverlay(
@@ -64,15 +79,70 @@ fun CallOverlay(
     val myUid = viewModel.uid
     val isOutgoing = call.callerUid == myUid
     val isVideo = call.callType == "video"
+    val peerUid = if (isOutgoing) call.calleeUid else call.callerUid
     val peerName = if (isOutgoing) call.calleeName else call.callerName
     val peerHandle = if (isOutgoing) call.calleeHandle else call.callerHandle
     val peerColor = if (isOutgoing) call.calleeColor else call.callerColor
+    val userAvatars by viewModel.userAvatars.collectAsState()
+    LaunchedEffect(peerUid) { viewModel.ensureUserAvatar(peerUid) }
 
     var muted by remember { mutableStateOf(false) }
     var speaker by remember { mutableStateOf(isVideo) }
     var cameraEnabled by remember { mutableStateOf(isVideo) }
     var elapsedSec by remember { mutableIntStateOf(0) }
+    var connectionLabel by remember { mutableStateOf("Connecting…") }
+    var localVideoTrack by remember { mutableStateOf<VideoTrack?>(null) }
     var remoteVideoTrack by remember { mutableStateOf<VideoTrack?>(null) }
+    var webrtcReady by remember(call.id) { mutableStateOf(false) }
+
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var permissionsAsked by remember(call.id) { mutableStateOf(false) }
+    var permissionsResolved by remember(call.id) { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        hasMicPermission = results[Manifest.permission.RECORD_AUDIO]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        hasCameraPermission = results[Manifest.permission.CAMERA]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        permissionsResolved = true
+        if (!hasMicPermission) {
+            viewModel.showToast("Microphone permission is required for calls.")
+        }
+        if (isVideo && !hasCameraPermission) {
+            viewModel.showToast("Camera permission denied — continuing with voice.")
+        }
+    }
+
+    LaunchedEffect(call.id) {
+        if (!permissionsAsked) {
+            permissionsAsked = true
+            val needed = buildList {
+                if (!hasMicPermission) add(Manifest.permission.RECORD_AUDIO)
+                if (isVideo && !hasCameraPermission) add(Manifest.permission.CAMERA)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            if (needed.isNotEmpty()) {
+                permissionLauncher.launch(needed.toTypedArray())
+            } else {
+                permissionsResolved = true
+            }
+        }
+    }
 
     val webRtc = remember(call.id) {
         LinkoWebRtcManager(
@@ -84,21 +154,35 @@ fun CallOverlay(
                     )
                 }
             },
+            onLocalVideoTrack = { track -> localVideoTrack = track },
             onRemoteVideoTrack = { track -> remoteVideoTrack = track },
-            onConnected = {},
-            onDisconnected = {}
+            onConnectionState = { label -> connectionLabel = label }
         )
     }
 
-    LaunchedEffect(call.id, call.status) {
-        if (call.status == "accepted") {
-            webRtc.start(isVideo)
-            webRtc.setSpeaker(speaker)
-            if (isOutgoing) {
-                webRtc.createOffer { sdp ->
-                    scope.launch { viewModel.chatRepo.updateCallStatus(call.id, "accepted", offerSdp = sdp) }
+    // Start WebRTC once call is accepted AND permission prompt has settled
+    LaunchedEffect(call.id, call.status, permissionsResolved, hasMicPermission, hasCameraPermission) {
+        if (permissionsResolved && call.status == "accepted" && !webrtcReady) {
+            val started = webRtc.start(
+                isVideo = isVideo,
+                hasMicPermission = hasMicPermission,
+                hasCameraPermission = hasCameraPermission
+            )
+            if (started) {
+                webRtc.setSpeaker(speaker)
+                webrtcReady = true
+                if (isOutgoing) {
+                    webRtc.createOffer { sdp ->
+                        scope.launch { viewModel.chatRepo.updateCallStatus(call.id, "accepted", offerSdp = sdp) }
+                    }
                 }
             }
+        }
+    }
+
+    // Call timer runs while accepted
+    LaunchedEffect(call.id, call.status) {
+        if (call.status == "accepted") {
             while (true) {
                 delay(1000L)
                 elapsedSec++
@@ -106,25 +190,33 @@ fun CallOverlay(
         }
     }
 
-    LaunchedEffect(call.offerSdp, call.status) {
-        if (!isOutgoing && call.status == "accepted" && !call.offerSdp.isNullOrBlank()) {
+    // Callee answers ONLY after WebRTC is initialized (never drops early offerSdp!)
+    LaunchedEffect(webrtcReady, call.offerSdp, call.status) {
+        if (webrtcReady && !isOutgoing && call.status == "accepted" && !call.offerSdp.isNullOrBlank()) {
             webRtc.acceptOfferAndCreateAnswer(call.offerSdp) { answer ->
                 scope.launch { viewModel.chatRepo.updateCallStatus(call.id, "accepted", answerSdp = answer) }
             }
         }
     }
 
-    LaunchedEffect(call.answerSdp, call.status) {
-        if (isOutgoing && call.status == "accepted" && !call.answerSdp.isNullOrBlank()) {
+    // Caller sets remote answer once WebRTC is ready
+    LaunchedEffect(webrtcReady, call.answerSdp, call.status) {
+        if (webrtcReady && isOutgoing && call.status == "accepted" && !call.answerSdp.isNullOrBlank()) {
             webRtc.setRemoteAnswer(call.answerSdp)
         }
     }
 
+    // Observe remote ICE candidates (buffered safely inside WebRTC manager until remote SDP is set)
     LaunchedEffect(call.id) {
-        viewModel.chatRepo.observeIceCandidates(call.id, myUid).collect { list ->
-            list.filter { it.senderUid != myUid }.forEach { c ->
-                webRtc.addIceCandidate(c.sdpMid, c.sdpMLineIndex, c.candidate)
+        try {
+            viewModel.chatRepo.observeIceCandidates(call.id, myUid).collect { list ->
+                list.filter { it.senderUid != myUid }.forEach { cand ->
+                    webRtc.addIceCandidate(cand.sdpMid, cand.sdpMLineIndex, cand.candidate)
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
         }
     }
 
@@ -132,28 +224,98 @@ fun CallOverlay(
         onDispose { webRtc.release() }
     }
 
+    val showingRemoteVideo = isVideo && remoteVideoTrack != null
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF09090B))
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        if (isVideo && remoteVideoTrack != null) {
+        // Fullscreen remote video surface
+        if (showingRemoteVideo) {
+            val activeRemote = remoteVideoTrack
+            var remoteRenderer by remember(call.id) { mutableStateOf<SurfaceViewRenderer?>(null) }
+            DisposableEffect(activeRemote, remoteRenderer) {
+                val r = remoteRenderer
+                val t = activeRemote
+                if (r != null && t != null) {
+                    t.addSink(r)
+                }
+                onDispose {
+                    if (r != null && t != null) {
+                        try { t.removeSink(r) } catch (_: Exception) {}
+                    }
+                }
+            }
+            DisposableEffect(call.id) {
+                onDispose {
+                    try { remoteRenderer?.release() } catch (_: Exception) {}
+                }
+            }
             AndroidView(
                 factory = { ctx ->
                     SurfaceViewRenderer(ctx).apply {
                         init(webRtc.eglBase.eglBaseContext, null)
-                        remoteVideoTrack?.addSink(this)
+                        setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                        setEnableHardwareScaler(true)
+                        remoteRenderer = this
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
         }
 
+        // Local camera PiP self-preview
+        if (isVideo && cameraEnabled && localVideoTrack != null) {
+            val activeLocal = localVideoTrack
+            var localRenderer by remember(call.id) { mutableStateOf<SurfaceViewRenderer?>(null) }
+            DisposableEffect(activeLocal, localRenderer) {
+                val r = localRenderer
+                val t = activeLocal
+                if (r != null && t != null) {
+                    t.addSink(r)
+                }
+                onDispose {
+                    if (r != null && t != null) {
+                        try { t.removeSink(r) } catch (_: Exception) {}
+                    }
+                }
+            }
+            DisposableEffect(call.id) {
+                onDispose {
+                    try { localRenderer?.release() } catch (_: Exception) {}
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 64.dp, end = 16.dp)
+                    .size(width = 104.dp, height = 148.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                    .background(Color.Black)
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        SurfaceViewRenderer(ctx).apply {
+                            init(webRtc.eglBase.eglBaseContext, null)
+                            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                            setMirror(true)
+                            setZOrderMediaOverlay(true)
+                            setEnableHardwareScaler(true)
+                            localRenderer = this
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 36.dp),
+                .padding(horizontal = 24.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -162,25 +324,55 @@ fun CallOverlay(
                     text = if (isVideo) "WebRTC Video · DTLS-SRTP" else "WebRTC Voice · DTLS-SRTP",
                     dotColor = if (call.status == "accepted") SignalGreen else LinkoRed
                 )
-                Spacer(Modifier.height(28.dp))
-                LinkoAvatar(displayName = peerName, colorHex = peerColor, size = 104.dp)
-                Spacer(Modifier.height(18.dp))
-                Text(peerName, style = MaterialTheme.typography.displayMedium, color = Color.White)
-                if (peerHandle.isNotBlank()) {
-                    Text("@$peerHandle", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.65f))
+                if (showingRemoteVideo) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.48f),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(peerName, style = MaterialTheme.typography.titleSmall, color = Color.White)
+                            Text(
+                                text = if (connectionLabel == "Connected") {
+                                    String.format(Locale.US, "%02d:%02d", elapsedSec / 60, elapsedSec % 60)
+                                } else {
+                                    "$connectionLabel · ${String.format(Locale.US, "%02d:%02d", elapsedSec / 60, elapsedSec % 60)}"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (connectionLabel == "Connected") SignalGreen else Color.White.copy(alpha = 0.8f)
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.height(28.dp))
+                    LinkoAvatar(
+                        displayName = peerName,
+                        colorHex = peerColor,
+                        size = 104.dp,
+                        avatarBase64 = userAvatars[peerUid]
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    Text(peerName, style = MaterialTheme.typography.displayMedium, color = Color.White)
+                    if (peerHandle.isNotBlank()) {
+                        Text("@$peerHandle", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.65f))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = when (call.status) {
+                            "ringing" -> if (isOutgoing) "Ringing… (45s timeout)" else "Incoming ${call.callType} call…"
+                            "accepted" -> "$connectionLabel · ${String.format(Locale.US, "%02d:%02d", elapsedSec / 60, elapsedSec % 60)}"
+                            "missed" -> "No answer · Missed call"
+                            "declined" -> "Call declined"
+                            else -> "Call ended"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (call.status == "accepted") SignalGreen else Color.White.copy(alpha = 0.75f)
+                    )
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = when (call.status) {
-                        "ringing" -> if (isOutgoing) "Ringing… (45s timeout)" else "Incoming ${call.callType} call…"
-                        "accepted" -> String.format("%02d:%02d", elapsedSec / 60, elapsedSec % 60)
-                        "missed" -> "No answer · Missed call"
-                        "declined" -> "Call declined"
-                        else -> "Call ended"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (call.status == "accepted") SignalGreen else Color.White.copy(alpha = 0.75f)
-                )
             }
 
             if (call.status == "ringing" && !isOutgoing) {
@@ -253,6 +445,12 @@ fun CallOverlay(
                                 webRtc.setCameraEnabled(cameraEnabled)
                             }
                         )
+                        CallControlButton(
+                            icon = Icons.Outlined.Cameraswitch,
+                            active = false,
+                            contentDescription = "Switch camera",
+                            onClick = { webRtc.switchCamera() }
+                        )
                     }
                     IconButton(
                         onClick = { viewModel.endCall(call) },
@@ -272,7 +470,7 @@ fun CallOverlay(
 
 @Composable
 private fun CallControlButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     active: Boolean,
     contentDescription: String,
     onClick: () -> Unit

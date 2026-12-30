@@ -1,0 +1,259 @@
+package com.example.notifications
+
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.data.Conversation
+import com.example.data.IncomingCall
+import com.example.data.LinkoChatRepository
+import com.example.data.LinkoPreferences
+import com.example.data.LinkoRepository
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/**
+ * 100% free, zero-server background alert listener powered directly by Firestore
+ * real-time snapshots (no Firebase Blaze plan or Cloud Functions required).
+ * Uses Android's official remoteMessaging foreground service type.
+ */
+class LinkoBackgroundSyncService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var convListener: ListenerRegistration? = null
+    private var callListener: ListenerRegistration? = null
+    private var profileListener: ListenerRegistration? = null
+    private var activeUid: String? = null
+    private var initialConvDone = false
+    private var initialCallDone = false
+    @Volatile private var blockedUids: Set<String> = emptySet()
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopListeners()
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Exception) {
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val uid = Firebase.auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        LinkoNotificationHelper.ensureChannels(this)
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val pending = PendingIntent.getActivity(
+            this,
+            9001,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val ongoing = NotificationCompat.Builder(this, LinkoNotificationHelper.CHANNEL_BACKGROUND_SYNC)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setColor(ContextCompat.getColor(this, R.color.linko_accent_red))
+            .setContentTitle("LINKO")
+            .setContentText("Listening for encrypted messages & calls")
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(pending)
+            .build()
+
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+        } else 0
+
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, ongoing, fgsType)
+        } catch (_: Exception) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (activeUid != uid || convListener == null) {
+            startListeners(uid)
+        }
+        return START_STICKY
+    }
+
+    private fun startListeners(uid: String) {
+        stopListeners()
+        activeUid = uid
+        initialConvDone = false
+        initialCallDone = false
+
+        val ctx = applicationContext
+        val db = FirebaseFirestore.getInstance(ctx.getString(R.string.firestore_database_id))
+        val coreRepo = LinkoRepository(ctx)
+        val chatRepo = LinkoChatRepository(coreRepo)
+        val prefs = LinkoPreferences(ctx)
+
+        profileListener = db.collection("users").document(uid)
+            .addSnapshotListener { snap, _ ->
+                @Suppress("UNCHECKED_CAST")
+                val list = snap?.get("blockedUids") as? List<String>
+                blockedUids = list?.toSet() ?: emptySet()
+            }
+
+        convListener = db.collection("conversations")
+            .whereArrayContains("memberUids", uid)
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val convs = snap.toObjects(Conversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                val first = !initialConvDone
+                initialConvDone = true
+
+                if (first) {
+                    convs.forEach { c ->
+                        val ms = c.lastMessageAt?.toDate()?.time ?: 0L
+                        LinkoNotificationState.seedMessageTime(c.id, ms)
+                    }
+                    return@addSnapshotListener
+                }
+
+                scope.launch {
+                    val pushOn = runCatching { prefs.pushNotificationsEnabled.first() }.getOrDefault(true)
+                    if (!pushOn) return@launch
+                    val hidePreviews = runCatching { prefs.hideNotificationPreviews.first() }.getOrDefault(false)
+
+                    for (conv in convs) {
+                        if (conv.lastSenderUid.isBlank() || conv.lastSenderUid == uid) continue
+                        if (uid in conv.mutedByUids || conv.lastSenderUid in blockedUids) continue
+                        if (LinkoNotificationState.isAppInForeground &&
+                            LinkoNotificationState.activeConversationId == conv.id
+                        ) continue
+
+                        val lastMs = conv.lastMessageAt?.toDate()?.time ?: continue
+                        if (!LinkoNotificationState.markAndCheckMessageNotified(conv.id, lastMs)) continue
+
+                        val title = conv.displayTitle(uid)
+                        val preview = if (hidePreviews) {
+                            "New message"
+                        } else {
+                            chatRepo.fetchLatestIncomingPreview(conv, uid) ?: conv.lastPreview
+                        }
+                        LinkoNotificationHelper.showMessageNotification(
+                            context = ctx,
+                            conversationId = conv.id,
+                            title = title,
+                            preview = preview,
+                            hidePreview = hidePreviews
+                        )
+                    }
+                }
+            }
+
+        callListener = db.collection("incomingCalls")
+            .whereArrayContains("memberUids", uid)
+            .addSnapshotListener { snap, err ->
+                if (err != null || snap == null) return@addSnapshotListener
+                val calls = snap.toObjects(IncomingCall::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                val first = !initialCallDone
+                initialCallDone = true
+
+                if (first) {
+                    calls.forEach { if (it.id.isNotBlank()) LinkoNotificationState.markAndCheckCallNotified(it.id) }
+                    return@addSnapshotListener
+                }
+
+                scope.launch {
+                    val pushOn = runCatching { prefs.pushNotificationsEnabled.first() }.getOrDefault(true)
+                    if (!pushOn) return@launch
+                    val hidePreviews = runCatching { prefs.hideNotificationPreviews.first() }.getOrDefault(false)
+
+                    calls.filter {
+                        it.calleeUid == uid &&
+                            it.status == "ringing" &&
+                            it.callerUid !in blockedUids &&
+                            !LinkoNotificationState.isAppInForeground
+                    }.forEach { call ->
+                        if (LinkoNotificationState.markAndCheckCallNotified(call.id)) {
+                            LinkoNotificationHelper.showIncomingCallPushNotification(
+                                context = ctx,
+                                callId = call.id,
+                                conversationId = call.conversationId,
+                                callerName = call.callerName,
+                                isVideo = call.callType == "video",
+                                hidePreview = hidePreviews
+                            )
+                        }
+                    }
+                }
+            }
+    }
+
+    private fun stopListeners() {
+        convListener?.remove()
+        convListener = null
+        callListener?.remove()
+        callListener = null
+        profileListener?.remove()
+        profileListener = null
+        activeUid = null
+    }
+
+    override fun onDestroy() {
+        stopListeners()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_START = "com.example.action.START_BG_SYNC"
+        const val ACTION_STOP = "com.example.action.STOP_BG_SYNC"
+        private const val NOTIF_ID = 4301
+
+        fun start(context: Context) {
+            if (Firebase.auth.currentUser == null) return
+            if (!LinkoNotificationHelper.hasNotificationPermission(context)) return
+            val intent = Intent(context, LinkoBackgroundSyncService::class.java).apply {
+                action = ACTION_START
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        fun stop(context: Context) {
+            try {
+                context.startService(
+                    Intent(context, LinkoBackgroundSyncService::class.java).apply {
+                        action = ACTION_STOP
+                    }
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+}

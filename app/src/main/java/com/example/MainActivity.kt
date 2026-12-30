@@ -1,7 +1,9 @@
 package com.example
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -45,6 +47,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -53,7 +58,11 @@ import com.example.data.LinkoChatRepository
 import com.example.data.LinkoPreferences
 import com.example.data.LinkoRepository
 import com.example.data.MediaUtils
+import com.example.notifications.LinkoNotificationHelper
+import com.example.notifications.LinkoNotificationState
 import com.example.ui.LinkoViewModel
+import com.example.ui.components.AppLockOverlay
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.CallOverlay
 import com.example.ui.components.QrConnectModal
 import com.example.ui.screens.ChatDetailScreen
@@ -73,15 +82,22 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var pendingDeepLink = mutableStateOf<String?>(null)
+    private var pendingConversationId = mutableStateOf<String?>(null)
+    private var pendingOpenTab = mutableStateOf<Int?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        pendingDeepLink.value = intent?.dataString
+        LinkoNotificationHelper.ensureChannels(applicationContext)
+        captureIntentExtras(intent)
         setContent {
             LinkoAppRoot(
                 deepLink = pendingDeepLink.value,
-                onDeepLinkConsumed = { pendingDeepLink.value = null }
+                onDeepLinkConsumed = { pendingDeepLink.value = null },
+                openConversationId = pendingConversationId.value,
+                onOpenConversationConsumed = { pendingConversationId.value = null },
+                openTab = pendingOpenTab.value,
+                onOpenTabConsumed = { pendingOpenTab.value = null }
             )
         }
     }
@@ -89,14 +105,29 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingDeepLink.value = intent.dataString
+        captureIntentExtras(intent)
+    }
+
+    private fun captureIntentExtras(intent: Intent?) {
+        if (intent == null) return
+        intent.dataString?.let { pendingDeepLink.value = it }
+        intent.getStringExtra(LinkoNotificationHelper.EXTRA_OPEN_CONVERSATION_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingConversationId.value = it }
+        if (intent.hasExtra(LinkoNotificationHelper.EXTRA_OPEN_TAB)) {
+            pendingOpenTab.value = intent.getIntExtra(LinkoNotificationHelper.EXTRA_OPEN_TAB, 0)
+        }
     }
 }
 
 @Composable
 private fun LinkoAppRoot(
     deepLink: String?,
-    onDeepLinkConsumed: () -> Unit
+    onDeepLinkConsumed: () -> Unit,
+    openConversationId: String?,
+    onOpenConversationConsumed: () -> Unit,
+    openTab: Int?,
+    onOpenTabConsumed: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -210,13 +241,18 @@ private fun LinkoAppRoot(
                             scope.launch { prefs.setDarkTheme(enabled) }
                         },
                         onSignOut = {
+                            com.example.notifications.LinkoBackgroundSyncService.stop(context.applicationContext)
                             signOutLinko(scope) {
                                 currentUser = null
                                 inRecoveryMode = false
                             }
                         },
                         deepLink = deepLink,
-                        onDeepLinkConsumed = onDeepLinkConsumed
+                        onDeepLinkConsumed = onDeepLinkConsumed,
+                        openConversationId = openConversationId,
+                        onOpenConversationConsumed = onOpenConversationConsumed,
+                        openTab = openTab,
+                        onOpenTabConsumed = onOpenTabConsumed
                     )
                 }
             }
@@ -231,17 +267,67 @@ private fun MainLinkoShell(
     onToggleDarkTheme: (Boolean) -> Unit,
     onSignOut: () -> Unit,
     deepLink: String?,
-    onDeepLinkConsumed: () -> Unit
+    onDeepLinkConsumed: () -> Unit,
+    openConversationId: String?,
+    onOpenConversationConsumed: () -> Unit,
+    openTab: Int?,
+    onOpenTabConsumed: () -> Unit
 ) {
     val c = LinkoThemeTokens.colors
     val profile by viewModel.profile.collectAsState()
     val selectedConvId by viewModel.selectedConversationId.collectAsState()
     val activeCall by viewModel.activeCall.collectAsState()
     val toast by viewModel.snackbarMessage.collectAsState()
+    val pinHashOrNull by viewModel.prefs.appLockPinHash.collectAsState(initial = null)
+    val blockScreenshots by viewModel.blockScreenshots.collectAsState()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showQrModal by remember { mutableStateOf(false) }
+    var lockInitialized by remember { mutableStateOf(false) }
+    var isAppLocked by remember { mutableStateOf(false) }
+    var wasStopped by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(pinHashOrNull) {
+        if (!lockInitialized && pinHashOrNull != null) {
+            isAppLocked = pinHashOrNull!!.isNotBlank()
+            lockInitialized = true
+        }
+    }
+
+    LaunchedEffect(blockScreenshots) {
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        if (blockScreenshots) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    DisposableEffect(lifecycleOwner, pinHashOrNull) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    LinkoNotificationState.isAppInForeground = true
+                    viewModel.startPresenceHeartbeat()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    LinkoNotificationState.isAppInForeground = false
+                    viewModel.stopPresenceHeartbeat()
+                    viewModel.setPresence(false)
+                }
+                Lifecycle.Event.ON_STOP -> wasStopped = true
+                Lifecycle.Event.ON_START -> {
+                    if (wasStopped && !pinHashOrNull.isNullOrBlank()) {
+                        isAppLocked = true
+                    }
+                    wasStopped = false
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(toast) {
         if (!toast.isNullOrBlank()) {
@@ -262,12 +348,45 @@ private fun MainLinkoShell(
         }
     }
 
+    LaunchedEffect(openConversationId) {
+        if (!openConversationId.isNullOrBlank()) {
+            currentTab = 0
+            viewModel.openConversation(openConversationId)
+            onOpenConversationConsumed()
+        }
+    }
+
+    LaunchedEffect(openTab) {
+        if (openTab != null) {
+            currentTab = openTab.coerceIn(0, 3)
+            onOpenTabConsumed()
+        }
+    }
+
+    if (!lockInitialized) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.canvas),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = c.accent)
+        }
+        return
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (selectedConvId != null) {
             ChatDetailScreen(
                 conversationId = selectedConvId!!,
                 viewModel = viewModel,
                 onBack = { viewModel.openConversation(null) }
+            )
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 84.dp, start = 16.dp, end = 16.dp)
             )
         } else {
             Scaffold(
@@ -336,7 +455,11 @@ private fun MainLinkoShell(
                             darkTheme = darkTheme,
                             onToggleDarkTheme = onToggleDarkTheme,
                             onOpenQr = { showQrModal = true },
-                            onSignOut = onSignOut
+                            onSignOut = onSignOut,
+                            onOpenConversation = { id ->
+                                currentTab = 0
+                                viewModel.openConversation(id)
+                            }
                         )
                     }
                 }
@@ -359,6 +482,27 @@ private fun MainLinkoShell(
 
         activeCall?.let { call ->
             CallOverlay(call = call, viewModel = viewModel)
+        }
+
+        if (isAppLocked) {
+            AppLockOverlay(
+                onVerifyPin = { pin -> viewModel.verifyAppLockPin(pin) },
+                onUnlocked = { isAppLocked = false }
+            )
+        } else {
+            val availableUpdate by viewModel.availableUpdate.collectAsState()
+            val showUpdateDialog by viewModel.showUpdateDialog.collectAsState()
+            val updateDownloadState by viewModel.updateDownloadState.collectAsState()
+            if (showUpdateDialog && availableUpdate != null) {
+                AppUpdateDialog(
+                    config = availableUpdate!!,
+                    downloadState = updateDownloadState,
+                    onDownload = { viewModel.startUpdateDownload() },
+                    onInstall = { viewModel.installDownloadedUpdate() },
+                    onOpenBrowser = { viewModel.openUpdateUrlInBrowser() },
+                    onDismiss = { viewModel.dismissUpdateDialog() }
+                )
+            }
         }
     }
 }

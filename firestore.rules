@@ -56,12 +56,16 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 50 &&
         (!('bio' in data) || (data.bio is string && data.bio.size() <= 160)) &&
         isValidColor(data.avatarColor) &&
-        (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 180000)) &&
+        (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 750000)) &&
         (!('contactUids' in data) || isBoundedStringList(data.contactUids, 200)) &&
         data.readReceiptsEnabled is bool &&
         data.typingIndicatorsEnabled is bool &&
         data.defaultTtl is int && data.defaultTtl in [3, 5, 8] &&
         (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 300)) &&
+        (!('isOnline' in data) || data.isOnline is bool) &&
+        (!('lastSeenAt' in data) || isValidTimestamp(data.lastSeenAt)) &&
+        (!('showLastSeen' in data) || data.showLastSeen is bool) &&
+        (!('blockedUids' in data) || isBoundedStringList(data.blockedUids, 200)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -133,6 +137,15 @@ service cloud.firestore {
         (!('memberNames' in data) || data.memberNames is map) &&
         (!('memberHandles' in data) || data.memberHandles is map) &&
         (!('memberColors' in data) || data.memberColors is map) &&
+        (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 750000)) &&
+        (!('pinnedMessageId' in data) || (data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128)) &&
+        (!('pinnedMessagePreview' in data) || (data.pinnedMessagePreview is string && data.pinnedMessagePreview.size() <= 160)) &&
+        (!('disappearingHours' in data) || (data.disappearingHours is int && data.disappearingHours in [0, 24, 168])) &&
+        (!('adminsOnly' in data) || data.adminsOnly is bool) &&
+        (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 24)) &&
+        (!('pinnedByUids' in data) || isBoundedStringList(data.pinnedByUids, 50)) &&
+        (!('mutedByUids' in data) || isBoundedStringList(data.mutedByUids, 50)) &&
+        (!('hiddenByUids' in data) || isBoundedStringList(data.hiddenByUids, 50)) &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
@@ -142,10 +155,11 @@ service cloud.firestore {
       return data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
         data.senderName is string && data.senderName.size() <= 50 &&
         isBoundedStringList(data.memberUids, 50) && data.memberUids.size() >= 1 &&
-        data.messageType in ['text', 'image', 'video', 'file', 'voice', 'missed_voice', 'missed_video', 'system'] &&
+        data.messageType in ['text', 'image', 'video', 'file', 'voice', 'poll', 'missed_voice', 'missed_video', 'system'] &&
         data.encrypted is bool &&
         data.ciphertext is string && data.ciphertext.size() <= 12000 &&
-        (!('mediaBase64' in data) || (data.mediaBase64 is string && data.mediaBase64.size() <= 500000)) &&
+        (!('mediaBase64' in data) || (data.mediaBase64 is string && data.mediaBase64.size() <= 820000)) &&
+        (!('mediaChunkCount' in data) || (data.mediaChunkCount is int && data.mediaChunkCount >= 1 && data.mediaChunkCount <= 45)) &&
         (!('mediaMime' in data) || (data.mediaMime is string && data.mediaMime.size() <= 80)) &&
         (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 120)) &&
         (!('mediaSizeBytes' in data) || (data.mediaSizeBytes is int && data.mediaSizeBytes >= 0 && data.mediaSizeBytes <= 104857600)) &&
@@ -155,8 +169,27 @@ service cloud.firestore {
         data.transport in ['cloud', 'mesh', 'direct'] &&
         data.forwarded is bool &&
         (!('replyToStatusId' in data) || (data.replyToStatusId is string && data.replyToStatusId.size() <= 128)) &&
+        (!('replyToMessageId' in data) || (data.replyToMessageId is string && data.replyToMessageId.size() <= 128)) &&
+        (!('replyToSenderName' in data) || (data.replyToSenderName is string && data.replyToSenderName.size() <= 50)) &&
+        (!('replyToPreview' in data) || (data.replyToPreview is string && data.replyToPreview.size() <= 160)) &&
+        (!('edited' in data) || data.edited is bool) &&
+        (!('deleted' in data) || data.deleted is bool) &&
         (!('reactions' in data) || data.reactions is map) &&
+        (!('pollQuestion' in data) || (data.pollQuestion is string && data.pollQuestion.size() <= 200)) &&
+        (!('pollOptions' in data) || isBoundedStringList(data.pollOptions, 6)) &&
+        (!('pollVotes' in data) || data.pollVotes is map) &&
+        (!('starredByUids' in data) || isBoundedStringList(data.starredByUids, 50)) &&
+        (!('deliveredByUids' in data) || isBoundedStringList(data.deliveredByUids, 50)) &&
+        (!('expiresAt' in data) || data.expiresAt is timestamp) &&
         isBoundedStringList(data.readByUids, 50) &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidMessageChunk(data) {
+      return data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+        isBoundedStringList(data.memberUids, 50) && data.memberUids.size() >= 1 &&
+        data.index is int && data.index >= 0 && data.index < 45 &&
+        data.data is string && data.data.size() >= 1 && data.data.size() <= 700000 &&
         isValidTimestamp(data.createdAt);
     }
 
@@ -169,10 +202,21 @@ service cloud.firestore {
         data.statusType in ['text', 'image', 'video'] &&
         data.text is string && data.text.size() <= 400 &&
         isValidColor(data.bgColor) &&
-        (!('mediaBase64' in data) || (data.mediaBase64 is string && data.mediaBase64.size() <= 500000)) &&
+        (!('mediaBase64' in data) || (data.mediaBase64 is string && data.mediaBase64.size() <= 820000)) &&
+        (!('mediaChunkCount' in data) || (data.mediaChunkCount is int && data.mediaChunkCount >= 1 && data.mediaChunkCount <= 45)) &&
         (!('mediaMime' in data) || (data.mediaMime is string && data.mediaMime.size() <= 80)) &&
+        (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 120)) &&
+        (!('mediaSizeBytes' in data) || (data.mediaSizeBytes is int && data.mediaSizeBytes >= 0 && data.mediaSizeBytes <= 104857600)) &&
         isValidTimestamp(data.createdAt) &&
         data.expiresAt is timestamp;
+    }
+
+    function isValidStatusChunk(data) {
+      return data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        isBoundedStringList(data.viewerIds, 200) && data.viewerIds.size() >= 1 &&
+        data.index is int && data.index >= 0 && data.index < 45 &&
+        data.data is string && data.data.size() >= 1 && data.data.size() <= 700000 &&
+        isValidTimestamp(data.createdAt);
     }
 
     function isValidCall(data) {
@@ -211,14 +255,14 @@ service cloud.firestore {
         isValidId(uid) &&
         incoming().uid == request.auth.uid &&
         incoming().keys().hasAll(['uid', 'handle', 'linkoId', 'displayName', 'avatarColor', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'defaultTtl', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['uid', 'handle', 'linkoId', 'displayName', 'bio', 'avatarColor', 'avatarBase64', 'contactUids', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'defaultTtl', 'fcmToken', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'handle', 'linkoId', 'displayName', 'bio', 'avatarColor', 'avatarBase64', 'contactUids', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'defaultTtl', 'fcmToken', 'isOnline', 'lastSeenAt', 'showLastSeen', 'blockedUids', 'createdAt', 'updatedAt']) &&
         isValidUser(incoming());
       allow update: if isOwner(uid) &&
         isValidId(uid) &&
         isValidUser(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['handle', 'linkoId', 'displayName', 'bio', 'avatarColor', 'avatarBase64', 'contactUids', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'defaultTtl', 'fcmToken', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['handle', 'linkoId', 'displayName', 'bio', 'avatarColor', 'avatarBase64', 'contactUids', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'defaultTtl', 'fcmToken', 'isOnline', 'lastSeenAt', 'showLastSeen', 'blockedUids', 'updatedAt']);
       allow delete: if isOwner(uid) && isValidId(uid);
     }
 
@@ -332,23 +376,39 @@ service cloud.firestore {
 
     // --- 8. /conversations/{conversationId} ---
     match /conversations/{conversationId} {
-      allow get: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().memberUids;
+      allow get: if isSignedIn() && isValidId(conversationId) && (
+        (resource == null && conversationId.matches('^dm_.*' + request.auth.uid + '.*$')) ||
+        (resource != null && request.auth.uid in existing().memberUids)
+      );
       allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
       allow create: if isSignedIn() &&
         isValidId(conversationId) &&
         incoming().createdBy == request.auth.uid &&
         request.auth.uid in incoming().memberUids &&
         incoming().keys().hasAll(['type', 'memberUids', 'adminUids', 'title', 'description', 'accentColor', 'lastPreview', 'lastSenderUid', 'lastMessageType', 'lastMessageAt', 'typingUids', 'createdBy', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['type', 'memberUids', 'adminUids', 'title', 'description', 'accentColor', 'lastPreview', 'lastSenderUid', 'lastMessageType', 'lastMessageAt', 'typingUids', 'memberNames', 'memberHandles', 'memberColors', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['type', 'memberUids', 'adminUids', 'title', 'description', 'accentColor', 'avatarBase64', 'pinnedMessageId', 'pinnedMessagePreview', 'disappearingHours', 'adminsOnly', 'inviteCode', 'pinnedByUids', 'mutedByUids', 'hiddenByUids', 'lastPreview', 'lastSenderUid', 'lastMessageType', 'lastMessageAt', 'typingUids', 'memberNames', 'memberHandles', 'memberColors', 'createdBy', 'createdAt', 'updatedAt']) &&
         isValidConversation(incoming());
       allow update: if isSignedIn() &&
         isValidId(conversationId) &&
         isValidConversation(incoming()) &&
-        request.auth.uid in existing().memberUids &&
         incoming().type == existing().type &&
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'adminUids', 'title', 'description', 'accentColor', 'lastPreview', 'lastSenderUid', 'lastMessageType', 'lastMessageAt', 'typingUids', 'memberNames', 'memberHandles', 'memberColors', 'updatedAt']);
+        (
+          (
+            request.auth.uid in existing().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'adminUids', 'title', 'description', 'accentColor', 'avatarBase64', 'pinnedMessageId', 'pinnedMessagePreview', 'disappearingHours', 'adminsOnly', 'inviteCode', 'pinnedByUids', 'mutedByUids', 'hiddenByUids', 'lastPreview', 'lastSenderUid', 'lastMessageType', 'lastMessageAt', 'typingUids', 'memberNames', 'memberHandles', 'memberColors', 'updatedAt'])
+          ) ||
+          (
+            existing().type == 'group' &&
+            'inviteCode' in existing() && existing().inviteCode.size() >= 8 &&
+            !(request.auth.uid in existing().memberUids) &&
+            request.auth.uid in incoming().memberUids &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'memberHandles', 'memberColors', 'updatedAt'])
+          )
+        );
       allow delete: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().memberUids;
 
       // --- 9. /conversations/{conversationId}/messages/{messageId} ---
@@ -361,7 +421,7 @@ service cloud.firestore {
           incoming().senderUid == request.auth.uid &&
           request.auth.uid in incoming().memberUids &&
           incoming().keys().hasAll(['senderUid', 'senderName', 'memberUids', 'messageType', 'encrypted', 'ciphertext', 'ttl', 'hopCount', 'transport', 'forwarded', 'readByUids', 'createdAt']) &&
-          incoming().keys().hasOnly(['senderUid', 'senderName', 'memberUids', 'messageType', 'encrypted', 'ciphertext', 'mediaBase64', 'mediaMime', 'mediaName', 'mediaSizeBytes', 'caption', 'ttl', 'hopCount', 'transport', 'forwarded', 'replyToStatusId', 'reactions', 'readByUids', 'createdAt']) &&
+          incoming().keys().hasOnly(['senderUid', 'senderName', 'memberUids', 'messageType', 'encrypted', 'ciphertext', 'mediaBase64', 'mediaChunkCount', 'mediaMime', 'mediaName', 'mediaSizeBytes', 'caption', 'ttl', 'hopCount', 'transport', 'forwarded', 'replyToStatusId', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'edited', 'deleted', 'reactions', 'pollQuestion', 'pollOptions', 'pollVotes', 'starredByUids', 'deliveredByUids', 'readByUids', 'expiresAt', 'createdAt']) &&
           isValidMessage(incoming()) &&
           exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
           request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids;
@@ -372,11 +432,38 @@ service cloud.firestore {
           request.auth.uid in existing().memberUids &&
           incoming().senderUid == existing().senderUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'readByUids']);
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'deliveredByUids', 'readByUids', 'starredByUids', 'pollVotes']) ||
+            (
+              existing().senderUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['ciphertext', 'caption', 'edited', 'deleted', 'messageType', 'reactions', 'deliveredByUids', 'readByUids', 'starredByUids'])
+            )
+          );
         allow delete: if isSignedIn() &&
           isValidId(conversationId) &&
           isValidId(messageId) &&
           request.auth.uid in existing().memberUids;
+
+        match /chunks/{chunkId} {
+          allow get: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) && isValidId(chunkId) && request.auth.uid in existing().memberUids;
+          allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+          allow create: if isSignedIn() &&
+            isValidId(conversationId) &&
+            isValidId(messageId) &&
+            isValidId(chunkId) &&
+            incoming().senderUid == request.auth.uid &&
+            request.auth.uid in incoming().memberUids &&
+            incoming().keys().hasAll(['senderUid', 'memberUids', 'index', 'data', 'createdAt']) &&
+            incoming().keys().hasOnly(['senderUid', 'memberUids', 'index', 'data', 'createdAt']) &&
+            isValidMessageChunk(incoming()) &&
+            exists(/databases/$(database)/documents/conversations/$(conversationId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.memberUids;
+          allow delete: if isSignedIn() &&
+            isValidId(conversationId) &&
+            isValidId(messageId) &&
+            isValidId(chunkId) &&
+            request.auth.uid in existing().memberUids;
+        }
       }
     }
 
@@ -389,7 +476,7 @@ service cloud.firestore {
         incoming().authorUid == request.auth.uid &&
         request.auth.uid in incoming().viewerIds &&
         incoming().keys().hasAll(['authorUid', 'authorName', 'authorHandle', 'authorColor', 'viewerIds', 'statusType', 'text', 'bgColor', 'createdAt', 'expiresAt']) &&
-        incoming().keys().hasOnly(['authorUid', 'authorName', 'authorHandle', 'authorColor', 'viewerIds', 'statusType', 'text', 'bgColor', 'mediaBase64', 'mediaMime', 'createdAt', 'expiresAt']) &&
+        incoming().keys().hasOnly(['authorUid', 'authorName', 'authorHandle', 'authorColor', 'viewerIds', 'statusType', 'text', 'bgColor', 'mediaBase64', 'mediaChunkCount', 'mediaMime', 'mediaName', 'mediaSizeBytes', 'createdAt', 'expiresAt']) &&
         isValidStatus(incoming());
       allow update: if isSignedIn() &&
         isValidId(statusId) &&
@@ -399,6 +486,71 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['viewerIds', 'text', 'bgColor']);
       allow delete: if isSignedIn() && isValidId(statusId) && existing().authorUid == request.auth.uid;
+
+      match /chunks/{chunkId} {
+        allow get: if isSignedIn() && isValidId(statusId) && isValidId(chunkId) && request.auth.uid in existing().viewerIds;
+        allow list: if isSignedIn() && request.auth.uid in existing().viewerIds;
+        allow create: if isSignedIn() &&
+          isValidId(statusId) &&
+          isValidId(chunkId) &&
+          incoming().authorUid == request.auth.uid &&
+          request.auth.uid in incoming().viewerIds &&
+          incoming().keys().hasAll(['authorUid', 'viewerIds', 'index', 'data', 'createdAt']) &&
+          incoming().keys().hasOnly(['authorUid', 'viewerIds', 'index', 'data', 'createdAt']) &&
+          isValidStatusChunk(incoming());
+        allow delete: if isSignedIn() && isValidId(statusId) && isValidId(chunkId) && existing().authorUid == request.auth.uid;
+      }
+
+      match /views/{viewerUid} {
+        allow get: if isSignedIn() && isValidId(statusId) && isValidId(viewerUid) &&
+          (viewerUid == request.auth.uid || existing().authorUid == request.auth.uid);
+        allow list: if isSignedIn() && isValidId(statusId) &&
+          (existing().authorUid == request.auth.uid || existing().viewerUid == request.auth.uid);
+        allow create, update: if isSignedIn() && isValidId(statusId) && isValidId(viewerUid) &&
+          viewerUid == request.auth.uid &&
+          incoming().viewerUid == request.auth.uid &&
+          incoming().authorUid is string && incoming().authorUid.size() <= 128 &&
+          incoming().viewerName is string && incoming().viewerName.size() <= 50 &&
+          incoming().viewerHandle is string && incoming().viewerHandle.size() <= 30 &&
+          isValidColor(incoming().viewerColor) &&
+          isValidTimestamp(incoming().viewedAt);
+        allow delete: if isSignedIn() && isValidId(statusId) && isValidId(viewerUid) &&
+          (existing().viewerUid == request.auth.uid || existing().authorUid == request.auth.uid);
+      }
+    }
+
+    // --- 12. /groupInvites/{code} ---
+    match /groupInvites/{code} {
+      allow get: if isSignedIn() && code.matches('^LNK-GRP-[A-Z0-9]{4,8}$');
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        code.matches('^LNK-GRP-[A-Z0-9]{4,8}$') &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().code == code &&
+        incoming().conversationId is string && incoming().conversationId.size() <= 128 &&
+        incoming().title is string && incoming().title.size() <= 60 &&
+        incoming().accentColor is string && isValidColor(incoming().accentColor) &&
+        isValidTimestamp(incoming().updatedAt);
+      allow delete: if isSignedIn() && existing().createdBy == request.auth.uid;
+    }
+
+    // --- 13. /reports/{reportId} (strictly write-only!) ---
+    match /reports/{reportId} {
+      allow read: if false;
+      allow create: if isSignedIn() &&
+        isValidId(reportId) &&
+        incoming().reporterUid == request.auth.uid &&
+        incoming().targetUid is string && incoming().targetUid.size() <= 128 &&
+        incoming().reason is string && incoming().reason.size() >= 1 && incoming().reason.size() <= 300 &&
+        isValidTimestamp(incoming().createdAt);
+      allow update, delete: if false;
+    }
+
+    // --- 14. /appConfig/{docId} (in-app update config: signed-in read, console/admin write only) ---
+    match /appConfig/{docId} {
+      allow get: if isSignedIn() && isValidId(docId);
+      allow list: if false;
+      allow write: if false;
     }
 
     // --- 11. /incomingCalls/{callId} ---

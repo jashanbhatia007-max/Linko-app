@@ -46,7 +46,10 @@ class LinkoCallService : Service() {
                 try {
                     ServiceCompat.startForeground(this, NOTIF_ID, notif, type)
                 } catch (_: Exception) {
-                    startForeground(NOTIF_ID, notif)
+                    try {
+                        stopSelf()
+                    } catch (_: Exception) {
+                    }
                 }
                 startRinging()
             }
@@ -55,20 +58,35 @@ class LinkoCallService : Service() {
                 val peerName = intent.getStringExtra(EXTRA_CALL_NAME).orEmpty().ifBlank { "LINKO Contact" }
                 val isVideo = intent.getBooleanExtra(EXTRA_IS_VIDEO, false)
                 val notif = buildOngoingNotification(peerName, isVideo)
+                val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                    this, android.Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                val hasCam = androidx.core.content.ContextCompat.checkSelfPermission(
+                    this, android.Manifest.permission.CAMERA
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    var t = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    if (isVideo) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-                    t
+                    var t = 0
+                    if (hasMic) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    if (isVideo && hasCam) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                    if (t == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                    } else t
                 } else 0
                 try {
                     ServiceCompat.startForeground(this, NOTIF_ID, notif, type)
                 } catch (_: Exception) {
-                    startForeground(NOTIF_ID, notif)
+                    try {
+                        stopSelf()
+                    } catch (_: Exception) {
+                    }
                 }
             }
             ACTION_STOP -> {
                 stopRinging()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                try {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } catch (_: Exception) {
+                }
                 stopSelf()
             }
         }
