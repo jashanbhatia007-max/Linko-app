@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -65,9 +67,12 @@ import com.example.ui.components.AppLockOverlay
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.CallOverlay
 import com.example.ui.components.QrConnectModal
+import com.example.mesh.LinkoMeshEngine
+import com.example.mesh.MeshIdentity
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsScreen
 import com.example.ui.screens.FindScreen
+import com.example.ui.screens.MeshScreen
 import com.example.ui.screens.OnboardingProfileScreen
 import com.example.ui.screens.RecoveryScreen
 import com.example.ui.screens.SettingsScreen
@@ -165,6 +170,10 @@ private fun LinkoAppRoot(
     val scope = rememberCoroutineScope()
     val prefs = remember { LinkoPreferences(context.applicationContext) }
     val darkTheme by prefs.darkTheme.collectAsState(initial = true)
+    val meshEngine = remember { LinkoMeshEngine(context.applicationContext) }
+    DisposableEffect(Unit) {
+        onDispose { meshEngine.destroy() }
+    }
 
     val firebaseReady = remember {
         runCatching {
@@ -191,6 +200,7 @@ private fun LinkoAppRoot(
 
     var currentUser by remember { mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull()) }
     var inRecoveryMode by remember { mutableStateOf(false) }
+    var inOfflineMeshMode by remember { mutableStateOf(false) }
 
     // Preserve recovery input across anonymous sign-in transition
     var savedRecoveryKey by remember { mutableStateOf("") }
@@ -209,7 +219,13 @@ private fun LinkoAppRoot(
         val c = LinkoThemeTokens.colors
 
         if (currentUser == null) {
-            if (inRecoveryMode) {
+            if (inOfflineMeshMode) {
+                MeshScreen(
+                    engine = meshEngine,
+                    isStandaloneOffline = true,
+                    onBack = { inOfflineMeshMode = false }
+                )
+            } else if (inRecoveryMode) {
                 RecoveryScreen(
                     isSignedIn = false,
                     viewModel = null,
@@ -231,7 +247,8 @@ private fun LinkoAppRoot(
             } else {
                 WelcomeAuthScreen(
                     onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-                    onOpenRecovery = { inRecoveryMode = true }
+                    onOpenRecovery = { inRecoveryMode = true },
+                    onOpenOfflineMesh = { inOfflineMeshMode = true }
                 )
             }
         } else {
@@ -291,6 +308,7 @@ private fun LinkoAppRoot(
                 } else {
                     MainLinkoShell(
                         viewModel = vm,
+                        meshEngine = meshEngine,
                         darkTheme = darkTheme,
                         onToggleDarkTheme = { enabled ->
                             scope.launch { prefs.setDarkTheme(enabled) }
@@ -318,6 +336,7 @@ private fun LinkoAppRoot(
 @Composable
 private fun MainLinkoShell(
     viewModel: LinkoViewModel,
+    meshEngine: LinkoMeshEngine,
     darkTheme: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSignOut: () -> Unit,
@@ -337,6 +356,20 @@ private fun MainLinkoShell(
     val blockScreenshots by viewModel.blockScreenshots.collectAsState()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(profile) {
+        profile?.let { me ->
+            meshEngine.configureIdentity(
+                identity = MeshIdentity(
+                    linkoId = me.linkoId,
+                    handle = me.handle,
+                    displayName = me.displayName,
+                    colorHex = me.avatarColor
+                ),
+                defaultTtl = me.defaultTtl
+            )
+        }
+    }
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showQrModal by remember { mutableStateOf(false) }
@@ -396,7 +429,7 @@ private fun MainLinkoShell(
             val parsed = MediaUtils.parseQrPayload(deepLink)
             val query = parsed?.linkoId ?: parsed?.handle
             if (!query.isNullOrBlank()) {
-                currentTab = 2
+                currentTab = 3
                 viewModel.lookupUser(query)
             }
             onDeepLinkConsumed()
@@ -413,7 +446,7 @@ private fun MainLinkoShell(
 
     LaunchedEffect(openTab) {
         if (openTab != null) {
-            currentTab = openTab.coerceIn(0, 3)
+            currentTab = openTab.coerceIn(0, 4)
             onOpenTabConsumed()
         }
     }
@@ -456,6 +489,7 @@ private fun MainLinkoShell(
                         val tabs = listOf(
                             Triple("Chats", Icons.Filled.ChatBubble, Icons.Outlined.ChatBubbleOutline),
                             Triple("Status", Icons.Filled.RadioButtonChecked, Icons.Outlined.RadioButtonChecked),
+                            Triple("Mesh", Icons.Filled.Hub, Icons.Outlined.Hub),
                             Triple("Find", Icons.Filled.Search, Icons.Outlined.Search),
                             Triple("Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
                         )
@@ -494,10 +528,11 @@ private fun MainLinkoShell(
                             viewModel = viewModel,
                             onOpenConversation = { id -> viewModel.openConversation(id) },
                             onOpenQr = { showQrModal = true },
-                            onOpenFind = { currentTab = 2 }
+                            onOpenFind = { currentTab = 3 }
                         )
                         1 -> StatusScreen(viewModel = viewModel)
-                        2 -> FindScreen(
+                        2 -> MeshScreen(engine = meshEngine)
+                        3 -> FindScreen(
                             viewModel = viewModel,
                             onOpenQr = { showQrModal = true },
                             onOpenConversation = { id ->
@@ -505,7 +540,7 @@ private fun MainLinkoShell(
                                 viewModel.openConversation(id)
                             }
                         )
-                        3 -> SettingsScreen(
+                        4 -> SettingsScreen(
                             viewModel = viewModel,
                             darkTheme = darkTheme,
                             onToggleDarkTheme = onToggleDarkTheme,
@@ -528,7 +563,7 @@ private fun MainLinkoShell(
                 onQrScanned = { raw ->
                     val parsed = MediaUtils.parseQrPayload(raw)
                     val q = parsed?.linkoId ?: parsed?.handle ?: raw
-                    currentTab = 2
+                    currentTab = 3
                     viewModel.lookupUser(q)
                 },
                 onToast = { viewModel.showToast(it) }
