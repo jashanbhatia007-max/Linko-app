@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Download
@@ -39,10 +40,12 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.ScreenshotMonitor
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -74,11 +77,13 @@ import com.example.data.MediaUtils
 import com.example.ui.LinkoViewModel
 import com.example.ui.components.CallHistoryDialog
 import com.example.ui.components.DotMatrixDivider
+import com.example.ui.components.LINKO_WALLPAPERS
 import com.example.ui.components.LinkoAvatar
 import com.example.ui.components.LinkoCard
 import com.example.ui.components.LinkoEyebrow
 import com.example.ui.components.SetPinDialog
 import com.example.ui.components.StarredMessagesDialog
+import com.example.ui.components.WallpaperPickerDialog
 import com.example.ui.theme.LinkoThemeTokens
 import com.example.ui.theme.SignalGreen
 
@@ -98,6 +103,7 @@ fun SettingsScreen(
     val backupHint by viewModel.backupKeyHint.collectAsState()
     val appLockPinHash by viewModel.appLockPinHash.collectAsState()
     val blockScreenshots by viewModel.blockScreenshots.collectAsState()
+    val chatWallpaper by viewModel.chatWallpaper.collectAsState()
     val calls by viewModel.calls.collectAsState()
     val userAvatars by viewModel.userAvatars.collectAsState()
     val starredItems by viewModel.starredMessages.collectAsState()
@@ -110,6 +116,8 @@ fun SettingsScreen(
     var showBlockedUsers by remember { mutableStateOf(false) }
     var showCallHistory by remember { mutableStateOf(false) }
     var showStarred by remember { mutableStateOf(false) }
+    var showWallpaperPicker by remember { mutableStateOf(false) }
+    var cacheBytes by remember { mutableStateOf(MediaUtils.getCacheSizeBytes(context)) }
     var generatedBackupKey by remember { mutableStateOf<String?>(null) }
 
     var notifGranted by remember {
@@ -244,6 +252,24 @@ fun SettingsScreen(
                         label = { Text("$ttl hops", style = MaterialTheme.typography.labelMedium) }
                     )
                 }
+            }
+            DotMatrixDivider(Modifier.padding(vertical = 8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showWallpaperPicker = true }
+                    .padding(vertical = 4.dp)
+                    .testTag("settings_wallpaper_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Outlined.Palette, null, tint = c.accent)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Chat Wallpaper", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                    val wpLabel = LINKO_WALLPAPERS.firstOrNull { it.id == chatWallpaper }?.label ?: "Obsidian"
+                    Text("Current: $wpLabel", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                }
+                Text("Change", style = MaterialTheme.typography.labelMedium, color = c.accent)
             }
         }
 
@@ -451,6 +477,44 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.testTag("check_updates_button")
                     ) { Text(if (checkingUpdate) "Checking…" else "Check") }
+                }
+            }
+        }
+
+        // Storage & Cache Manager
+        LinkoCard(contentPadding = PaddingValues(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Storage, null, tint = c.textSecondary)
+                    Column {
+                        Text("Storage & Cache", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                        Text(
+                            "Temporary files: ${MediaUtils.formatBytes(cacheBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val freed = MediaUtils.clearAppCache(context)
+                        cacheBytes = MediaUtils.getCacheSizeBytes(context)
+                        viewModel.showToast("Cleared ${MediaUtils.formatBytes(freed)}")
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("clear_cache_button")
+                ) {
+                    Icon(Icons.Outlined.CleaningServices, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Clear")
                 }
             }
         }
@@ -701,6 +765,14 @@ fun SettingsScreen(
             isLoading = loadingStarred,
             onDismiss = { showStarred = false },
             onJumpToChat = onOpenConversation
+        )
+    }
+
+    if (showWallpaperPicker) {
+        WallpaperPickerDialog(
+            selectedId = chatWallpaper,
+            onSelect = { viewModel.setChatWallpaper(it) },
+            onDismiss = { showWallpaperPicker = false }
         )
     }
 }

@@ -124,6 +124,55 @@ class LinkoViewModel(
     val fcmToken: StateFlow<String> = prefs.fcmToken
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
+    val chatWallpaper: StateFlow<String> = prefs.chatWallpaper
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "default")
+
+    val openedViewOnceIds: StateFlow<Set<String>> = prefs.openedViewOnceIds
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val contactNicknames: StateFlow<Map<String, String>> = prefs.contactNicknames
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val contactNotes: StateFlow<Map<String, String>> = prefs.contactNotes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    private val drafts = mutableMapOf<String, String>()
+
+    fun getDraft(convId: String): String = drafts[convId].orEmpty()
+
+    fun setDraft(convId: String, text: String) {
+        if (text.isEmpty()) drafts.remove(convId) else drafts[convId] = text
+    }
+
+    fun clearDraft(convId: String) {
+        drafts.remove(convId)
+    }
+
+    fun setChatWallpaper(wallpaperId: String) {
+        viewModelScope.launch {
+            prefs.setChatWallpaper(wallpaperId)
+            _snackbarMessage.value = "Chat wallpaper updated"
+        }
+    }
+
+    fun markViewOnceOpened(messageId: String) {
+        viewModelScope.launch {
+            prefs.markViewOnceOpened(messageId)
+        }
+    }
+
+    fun setContactNickname(peerUid: String, nickname: String) {
+        viewModelScope.launch {
+            prefs.setContactNickname(peerUid, nickname)
+        }
+    }
+
+    fun setContactNote(peerUid: String, note: String) {
+        viewModelScope.launch {
+            prefs.setContactNote(peerUid, note)
+        }
+    }
+
     private val _pushStatusMessage = MutableStateFlow("Checking push service...")
     val pushStatusMessage: StateFlow<String> = _pushStatusMessage.asStateFlow()
 
@@ -927,6 +976,58 @@ class LinkoViewModel(
             chatRepo.sendMessage(conv, me, type, media.fileName, media = media, caption = caption)
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to send $type." }
         }
+    }
+
+    fun sendBroadcast(targets: List<Conversation>, text: String) {
+        val me = _profile.value ?: return
+        val clean = text.trim()
+        if (targets.isEmpty() || clean.isBlank()) return
+        viewModelScope.launch {
+            var sent = 0
+            targets.forEach { target ->
+                val res = chatRepo.sendMessage(target, me, "text", clean)
+                if (res.isSuccess) sent++
+            }
+            _snackbarMessage.value = if (sent == 1) "Sent to 1 chat" else "Sent to $sent chats"
+        }
+    }
+
+    fun exportConversationTranscript(
+        context: Context,
+        conv: Conversation,
+        messages: List<ChatMessage>,
+        decrypted: Map<String, String>
+    ) {
+        val sdf = java.text.SimpleDateFormat("MMM d, yyyy h:mm a", java.util.Locale.US)
+        val header = buildString {
+            appendLine("LINKO Chat Export — ${conv.displayTitle(uid)}")
+            appendLine("Exported: ${sdf.format(java.util.Date())}")
+            appendLine("Messages: ${messages.size}")
+            appendLine("----------------------------------------")
+            appendLine()
+            messages.forEach { msg ->
+                val time = msg.createdAt?.toDate()?.let { sdf.format(it) } ?: "Pending"
+                val sender = if (msg.senderUid == uid) "You" else msg.senderName.ifBlank { msg.senderUid.take(8) }
+                val body = when {
+                    msg.deleted -> "[deleted message]"
+                    msg.messageType == "image" -> if (msg.mediaName?.startsWith("viewonce_") == true) "[View-once photo]" else "[Photo: ${msg.mediaName ?: "image"}]"
+                    msg.messageType == "voice" -> "[Voice note]"
+                    msg.messageType == "video" -> "[Video: ${msg.mediaName ?: "video"}]"
+                    msg.messageType == "file" -> "[File: ${msg.mediaName ?: "file"}]"
+                    else -> decrypted[msg.id] ?: msg.ciphertext
+                }
+                appendLine("[$time] $sender: $body")
+            }
+        }
+        val safeTitle = conv.displayTitle(uid)
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "chat" }
+        com.example.data.MediaUtils.shareTextFile(
+            context = context,
+            fileName = "linko_chat_${safeTitle}.txt",
+            content = header,
+            mimeType = "text/plain"
+        )
     }
 
     fun sendVideoOrFileUri(conv: Conversation, type: String, meta: UriMediaMeta, caption: String?) {

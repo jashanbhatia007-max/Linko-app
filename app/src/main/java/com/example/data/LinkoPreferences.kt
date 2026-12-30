@@ -22,6 +22,10 @@ class LinkoPreferences(private val context: Context) {
     private val keyFcmToken = stringPreferencesKey("fcm_token")
     private val keyPushEnabled = booleanPreferencesKey("push_notifications_enabled")
     private val keyHidePreviews = booleanPreferencesKey("hide_notification_previews")
+    private val keyChatWallpaper = stringPreferencesKey("chat_wallpaper")
+    private val keyOpenedViewOnce = stringPreferencesKey("opened_view_once_ids")
+    private val keyNicknamesJson = stringPreferencesKey("contact_nicknames_json")
+    private val keyNotesJson = stringPreferencesKey("contact_notes_json")
 
     val darkTheme: Flow<Boolean> = context.linkoDataStore.data.map { prefs ->
         prefs[keyDarkTheme] ?: true
@@ -59,6 +63,22 @@ class LinkoPreferences(private val context: Context) {
         prefs[keyHidePreviews] ?: false
     }
 
+    val chatWallpaper: Flow<String> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyChatWallpaper] ?: "default"
+    }
+
+    val openedViewOnceIds: Flow<Set<String>> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyOpenedViewOnce]?.split(',')?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+    }
+
+    val contactNicknames: Flow<Map<String, String>> = context.linkoDataStore.data.map { prefs ->
+        decodeStringMap(prefs[keyNicknamesJson])
+    }
+
+    val contactNotes: Flow<Map<String, String>> = context.linkoDataStore.data.map { prefs ->
+        decodeStringMap(prefs[keyNotesJson])
+    }
+
     suspend fun setDarkTheme(enabled: Boolean) {
         context.linkoDataStore.edit { it[keyDarkTheme] = enabled }
     }
@@ -94,7 +114,58 @@ class LinkoPreferences(private val context: Context) {
         context.linkoDataStore.edit { it[keyHidePreviews] = enabled }
     }
 
+    suspend fun setChatWallpaper(wallpaperId: String) {
+        context.linkoDataStore.edit { it[keyChatWallpaper] = wallpaperId }
+    }
+
+    suspend fun markViewOnceOpened(messageId: String) {
+        if (messageId.isBlank()) return
+        context.linkoDataStore.edit { prefs ->
+            val current = prefs[keyOpenedViewOnce]?.split(',')?.filter { it.isNotBlank() }?.toMutableSet() ?: mutableSetOf()
+            current.add(messageId)
+            prefs[keyOpenedViewOnce] = current.toList().takeLast(500).joinToString(",")
+        }
+    }
+
+    suspend fun setContactNickname(peerUid: String, nickname: String) {
+        if (peerUid.isBlank()) return
+        context.linkoDataStore.edit { prefs ->
+            val map = decodeStringMap(prefs[keyNicknamesJson]).toMutableMap()
+            val clean = nickname.trim().take(40)
+            if (clean.isBlank()) map.remove(peerUid) else map[peerUid] = clean
+            prefs[keyNicknamesJson] = encodeStringMap(map)
+        }
+    }
+
+    suspend fun setContactNote(peerUid: String, note: String) {
+        if (peerUid.isBlank()) return
+        context.linkoDataStore.edit { prefs ->
+            val map = decodeStringMap(prefs[keyNotesJson]).toMutableMap()
+            val clean = note.trim().take(300)
+            if (clean.isBlank()) map.remove(peerUid) else map[peerUid] = clean
+            prefs[keyNotesJson] = encodeStringMap(map)
+        }
+    }
+
     suspend fun clearAll() {
         context.linkoDataStore.edit { it.clear() }
+    }
+
+    private fun decodeStringMap(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = org.json.JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { k -> put(k, obj.optString(k, "")) }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun encodeStringMap(map: Map<String, String>): String {
+        val obj = org.json.JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        return obj.toString()
     }
 }

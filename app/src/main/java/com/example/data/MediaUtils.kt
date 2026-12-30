@@ -527,6 +527,35 @@ object MediaUtils {
         bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
         else -> String.format("%.1f MB", bytes / (1024f * 1024f))
     }
+
+    fun getCacheSizeBytes(context: Context): Long {
+        fun dirSize(dir: File?): Long {
+            if (dir == null || !dir.exists()) return 0L
+            var total = 0L
+            dir.listFiles()?.forEach { f ->
+                total += if (f.isDirectory) dirSize(f) else f.length()
+            }
+            return total
+        }
+        return dirSize(context.cacheDir)
+    }
+
+    fun clearAppCache(context: Context): Long {
+        val before = getCacheSizeBytes(context)
+        fun deleteChildren(dir: File?) {
+            dir?.listFiles()?.forEach { f ->
+                if (f.isDirectory) {
+                    deleteChildren(f)
+                    runCatching { f.delete() }
+                } else {
+                    runCatching { f.delete() }
+                }
+            }
+        }
+        deleteChildren(context.cacheDir)
+        val after = getCacheSizeBytes(context)
+        return (before - after).coerceAtLeast(0L)
+    }
 }
 
 class VoiceNoteRecorder(private val context: Context) {
@@ -604,14 +633,35 @@ class VoiceNoteRecorder(private val context: Context) {
 class VoiceNotePlayer {
     private var player: MediaPlayer? = null
     private var currentId: String? = null
+    private var currentSpeed: Float = 1.0f
 
-    fun toggle(context: Context, messageId: String, base64: String, onStateChange: (Boolean) -> Unit) {
+    fun setSpeed(speed: Float) {
+        currentSpeed = speed.coerceIn(0.5f, 2.5f)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                player?.let { mp ->
+                    if (mp.isPlaying) {
+                        mp.playbackParams = mp.playbackParams.setSpeed(currentSpeed)
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggle(
+        context: Context,
+        messageId: String,
+        base64: String,
+        speed: Float = currentSpeed,
+        onStateChange: (Boolean) -> Unit
+    ) {
         if (currentId == messageId && player?.isPlaying == true) {
             stop()
             onStateChange(false)
             return
         }
         stop()
+        currentSpeed = speed.coerceIn(0.5f, 2.5f)
         try {
             val bytes = Base64.decode(base64, Base64.DEFAULT)
             val file = File(context.cacheDir, "play_$messageId.m4a")
@@ -624,6 +674,11 @@ class VoiceNotePlayer {
                     onStateChange(false)
                 }
                 prepare()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && currentSpeed != 1.0f) {
+                    runCatching {
+                        playbackParams = playbackParams.setSpeed(currentSpeed)
+                    }
+                }
                 start()
             }
             onStateChange(true)

@@ -78,7 +78,8 @@ fun ChatPhotoViewerDialog(
     onLoadBitmap: suspend (ChatMessage) -> Bitmap?,
     onDownload: (ChatMessage, (Boolean) -> Unit) -> Unit,
     onShare: (ChatMessage) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onViewOnceOpened: ((String) -> Unit)? = null
 ) {
     if (photos.isEmpty()) {
         onDismiss()
@@ -99,10 +100,14 @@ fun ChatPhotoViewerDialog(
     var saving by remember(current.id) { mutableStateOf(false) }
     var savedSuccess by remember(current.id) { mutableStateOf(false) }
 
+    val isViewOnce = current.mediaName?.startsWith("viewonce_") == true
     LaunchedEffect(current.id) {
         isLoading = true
         loadedBitmap = onLoadBitmap(current)
         isLoading = false
+        if (isViewOnce && loadedBitmap != null && current.senderUid != myUid) {
+            onViewOnceOpened?.invoke(current.id)
+        }
     }
 
     BackHandler(onBack = onDismiss)
@@ -280,40 +285,42 @@ fun ChatPhotoViewerDialog(
                         )
                     }
                 }
-                IconButton(
-                    onClick = { onShare(current) },
-                    modifier = Modifier.testTag("photo_viewer_share_top")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Share,
-                        contentDescription = "Share photo",
-                        tint = Color.White
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        if (!saving) {
-                            saving = true
-                            onDownload(current) { ok ->
-                                saving = false
-                                if (ok) savedSuccess = true
-                            }
-                        }
-                    },
-                    modifier = Modifier.testTag("photo_viewer_download_top")
-                ) {
-                    if (saving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = Color.White,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
+                if (!isViewOnce) {
+                    IconButton(
+                        onClick = { onShare(current) },
+                        modifier = Modifier.testTag("photo_viewer_share_top")
+                    ) {
                         Icon(
-                            imageVector = if (savedSuccess) Icons.Outlined.Check else Icons.Outlined.Download,
-                            contentDescription = "Save photo to gallery",
-                            tint = if (savedSuccess) SignalGreen else Color.White
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = "Share photo",
+                            tint = Color.White
                         )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (!saving) {
+                                saving = true
+                                onDownload(current) { ok ->
+                                    saving = false
+                                    if (ok) savedSuccess = true
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("photo_viewer_download_top")
+                    ) {
+                        if (saving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (savedSuccess) Icons.Outlined.Check else Icons.Outlined.Download,
+                                contentDescription = "Save photo to gallery",
+                                tint = if (savedSuccess) SignalGreen else Color.White
+                            )
+                        }
                     }
                 }
             }
@@ -346,70 +353,85 @@ fun ChatPhotoViewerDialog(
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            if (!saving) {
-                                saving = true
-                                onDownload(current) { ok ->
-                                    saving = false
-                                    if (ok) savedSuccess = true
-                                }
-                            }
-                        },
-                        enabled = !isLoading && loadedBitmap != null && !saving,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("photo_viewer_save_button"),
+                if (isViewOnce) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (savedSuccess) SignalGreen else Color.White,
-                            contentColor = Color(0xFF09090B)
-                        )
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (saving) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                color = Color(0xFF09090B),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (savedSuccess) Icons.Outlined.Check else Icons.Outlined.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
                         Text(
-                            text = when {
-                                saving -> "Saving…"
-                                savedSuccess -> "Saved to Gallery"
-                                else -> "Save to Gallery"
-                            },
-                            style = MaterialTheme.typography.labelLarge
+                            text = "View-once photo · Cannot be saved or shared",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                         )
                     }
-                    OutlinedButton(
-                        onClick = { onShare(current) },
-                        enabled = !isLoading && loadedBitmap != null,
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("photo_viewer_share_button"),
-                        shape = RoundedCornerShape(14.dp)
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Share,
-                            contentDescription = "Share photo",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Share", color = Color.White)
+                        Button(
+                            onClick = {
+                                if (!saving) {
+                                    saving = true
+                                    onDownload(current) { ok ->
+                                        saving = false
+                                        if (ok) savedSuccess = true
+                                    }
+                                }
+                            },
+                            enabled = !isLoading && loadedBitmap != null && !saving,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("photo_viewer_save_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (savedSuccess) SignalGreen else Color.White,
+                                contentColor = Color(0xFF09090B)
+                            )
+                        ) {
+                            if (saving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = Color(0xFF09090B),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (savedSuccess) Icons.Outlined.Check else Icons.Outlined.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = when {
+                                    saving -> "Saving…"
+                                    savedSuccess -> "Saved to Gallery"
+                                    else -> "Save to Gallery"
+                                },
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onShare(current) },
+                            enabled = !isLoading && loadedBitmap != null,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("photo_viewer_share_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = "Share photo",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share", color = Color.White)
+                        }
                     }
                 }
             }

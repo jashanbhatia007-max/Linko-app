@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.CallMissed
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
@@ -84,6 +85,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.ui.LinkoViewModel
 import com.example.ui.components.AppLockOverlay
+import com.example.ui.components.BroadcastMessageDialog
 import com.example.ui.components.CallHistoryDialog
 import com.example.ui.components.DotMatrixDivider
 import com.example.ui.components.JoinGroupByCodeDialog
@@ -115,6 +117,7 @@ fun ChatsScreen(
     val userAvatars by viewModel.userAvatars.collectAsState()
     val peerPresenceMap by viewModel.peerPresence.collectAsState()
     val unreadCounts by viewModel.unreadCounts.collectAsState()
+    val contactNicknames by viewModel.contactNicknames.collectAsState()
     val starredItems by viewModel.starredMessages.collectAsState()
     val loadingStarred by viewModel.loadingStarred.collectAsState()
     val appLockPinHash by viewModel.appLockPinHash.collectAsState()
@@ -124,8 +127,10 @@ fun ChatsScreen(
     val myUid = viewModel.uid
 
     var searchQuery by remember { mutableStateOf("") }
+    var inboxFilter by remember { mutableStateOf(0) } // 0=All, 1=Unread, 2=Groups, 3=Direct
     var showCreateGroup by remember { mutableStateOf(false) }
     var showJoinGroup by remember { mutableStateOf(false) }
+    var showBroadcast by remember { mutableStateOf(false) }
     var showCallHistory by remember { mutableStateOf(false) }
     var showStarred by remember { mutableStateOf(false) }
     var showPeoplePresence by remember { mutableStateOf(false) }
@@ -168,17 +173,26 @@ fun ChatsScreen(
         conversations.count { myUid in it.hiddenByUids }
     }
 
-    val filtered = remember(conversations, searchQuery, myUid, showHiddenFolder, blockedUids) {
+    val filtered = remember(conversations, searchQuery, myUid, showHiddenFolder, blockedUids, inboxFilter, unreadCounts, contactNicknames) {
         val q = searchQuery.trim().lowercase()
         val scoped = conversations.filter { conv ->
             val isHidden = myUid in conv.hiddenByUids
             val isBlockedDirect = conv.type == "direct" && conv.peerUid(myUid) in blockedUids
-            !isBlockedDirect && (if (showHiddenFolder) isHidden else !isHidden)
+            val tabMatch = when (inboxFilter) {
+                1 -> (unreadCounts[conv.id] ?: 0) > 0
+                2 -> conv.type == "group"
+                3 -> conv.type == "direct"
+                else -> true
+            }
+            !isBlockedDirect && (if (showHiddenFolder) isHidden else !isHidden) && tabMatch
         }
         val searched = if (q.isBlank()) scoped
-        else scoped.filter {
-            it.displayTitle(myUid).lowercase().contains(q) ||
-                it.displayHandle(myUid).lowercase().contains(q)
+        else scoped.filter { conv ->
+            val peerUid = if (conv.type == "direct") conv.peerUid(myUid) else ""
+            val nick = contactNicknames[peerUid].orEmpty().lowercase()
+            conv.displayTitle(myUid).lowercase().contains(q) ||
+                conv.displayHandle(myUid).lowercase().contains(q) ||
+                (nick.isNotBlank() && nick.contains(q))
         }
         searched.sortedWith(
             compareByDescending<Conversation> { myUid in it.pinnedByUids }
@@ -284,6 +298,13 @@ fun ChatsScreen(
             )
             FilterChip(
                 selected = false,
+                onClick = { showBroadcast = true },
+                leadingIcon = { Icon(Icons.Outlined.Campaign, null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Broadcast", style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.testTag("chip_broadcast")
+            )
+            FilterChip(
+                selected = false,
                 onClick = { showJoinGroup = true },
                 leadingIcon = { Icon(Icons.Outlined.Key, null, modifier = Modifier.size(16.dp)) },
                 label = { Text("Join Code", style = MaterialTheme.typography.labelMedium) },
@@ -304,6 +325,24 @@ fun ChatsScreen(
                     leadingIcon = { Icon(Icons.Outlined.VisibilityOff, null, modifier = Modifier.size(16.dp)) },
                     label = { Text("Hidden ($hiddenCount)", style = MaterialTheme.typography.labelMedium) },
                     modifier = Modifier.testTag("chip_hidden_chats")
+                )
+            }
+        }
+
+        // Inbox Category Filter Chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(0 to "All", 1 to "Unread", 2 to "Groups", 3 to "Direct").forEach { (id, label) ->
+                FilterChip(
+                    selected = inboxFilter == id,
+                    onClick = { inboxFilter = id },
+                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier.testTag("inbox_filter_${label.lowercase()}")
                 )
             }
         }
@@ -427,12 +466,17 @@ fun ChatsScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             val peerUid = if (conv.type == "direct") conv.peerUid(myUid) else ""
+                            val localTitle = if (conv.type == "direct" && !contactNicknames[peerUid].isNullOrBlank()) {
+                                contactNicknames[peerUid]!!
+                            } else {
+                                conv.displayTitle(myUid)
+                            }
                             val rowAvatar = if (conv.type == "group") conv.avatarBase64 else userAvatars[peerUid]
                             val rowPresence = if (conv.type == "direct") peerPresenceMap[peerUid] else null
                             val rowOnline = rowPresence?.isCurrentlyOnline() == true
                             Box {
                                 LinkoAvatar(
-                                    displayName = conv.displayTitle(myUid),
+                                    displayName = localTitle,
                                     colorHex = conv.displayColor(myUid),
                                     size = 48.dp,
                                     avatarBase64 = rowAvatar,
@@ -464,7 +508,7 @@ fun ChatsScreen(
                                             Icon(Icons.Outlined.PushPin, contentDescription = "Pinned", tint = c.accent, modifier = Modifier.size(13.dp))
                                         }
                                         Text(
-                                            text = conv.displayTitle(myUid),
+                                            text = localTitle,
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = c.textPrimary,
                                             maxLines = 1,
@@ -621,6 +665,20 @@ fun ChatsScreen(
                 }
             },
             onDismiss = { showPeoplePresence = false }
+        )
+    }
+
+    if (showBroadcast) {
+        val visibleConvs = conversations.filter { conv ->
+            val isBlockedDirect = conv.type == "direct" && conv.peerUid(myUid) in blockedUids
+            !isBlockedDirect && myUid !in conv.hiddenByUids
+        }
+        BroadcastMessageDialog(
+            conversations = visibleConvs,
+            myUid = myUid,
+            nicknames = contactNicknames,
+            onSendBroadcast = { targets, text -> viewModel.sendBroadcast(targets, text) },
+            onDismiss = { showBroadcast = false }
         )
     }
 

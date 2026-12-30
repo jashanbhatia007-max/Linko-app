@@ -1,20 +1,26 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,21 +58,26 @@ import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CallMissed
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Forward
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PermMedia
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -81,6 +92,7 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -88,6 +100,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -108,13 +121,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -126,15 +143,22 @@ import com.example.data.VoiceNotePlayer
 import com.example.data.VoiceNoteRecorder
 import com.example.ui.LinkoViewModel
 import com.example.ui.components.ChatPhotoViewerDialog
+import com.example.ui.components.ContactNoteDialog
 import com.example.ui.components.CreatePollDialog
 import com.example.ui.components.DotMatrixDivider
+import com.example.ui.components.FullEmojiPickerDialog
+import com.example.ui.components.FunToolsDialog
 import com.example.ui.components.GroupInviteDialog
+import com.example.ui.components.LINKO_WALLPAPERS
 import com.example.ui.components.LinkoAvatar
 import com.example.ui.components.LinkoCard
 import com.example.ui.components.LinkoEyebrow
+import com.example.ui.components.ReactionDetailsDialog
 import com.example.ui.components.ReportUserDialog
 import com.example.ui.components.SharedMediaGalleryDialog
 import com.example.ui.components.StatusImageCropDialog
+import com.example.ui.components.WallpaperPickerDialog
+import com.example.ui.components.wallpaperBrush
 import com.example.ui.theme.LinkoAvatarColors
 import com.example.ui.theme.LinkoThemeTokens
 import com.example.ui.theme.SignalGreen
@@ -167,10 +191,15 @@ fun ChatDetailScreen(
     val decrypted by viewModel.decryptedMap.collectAsState()
     val decryptedCaps by viewModel.decryptedCaptions.collectAsState()
     val uploadProgress by viewModel.uploadProgress.collectAsState()
+    val chatWallpaper by viewModel.chatWallpaper.collectAsState()
+    val openedViewOnceIds by viewModel.openedViewOnceIds.collectAsState()
+    val contactNicknames by viewModel.contactNicknames.collectAsState()
+    val contactNotes by viewModel.contactNotes.collectAsState()
 
-    var input by remember { mutableStateOf("") }
+    var input by remember(conversationId) { mutableStateOf(viewModel.getDraft(conversationId)) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var searchFilter by remember { mutableStateOf(0) } // 0=All, 1=Photos, 2=Files, 3=Links, 4=Starred
     var showMenu by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showGroupInfo by remember { mutableStateOf(false) }
@@ -178,6 +207,13 @@ fun ChatDetailScreen(
     var showMediaGallery by remember { mutableStateOf(false) }
     var showDisappearingDialog by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
+    var showWallpaperPicker by remember { mutableStateOf(false) }
+    var showContactNote by remember { mutableStateOf(false) }
+    var showFunTools by remember { mutableStateOf(false) }
+    var emojiPickerTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var reactionDetailsTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var pendingPhotoViewOnce by remember { mutableStateOf(false) }
+    var voiceSpeed by remember { mutableStateOf(1.0f) }
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var editingTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -200,24 +236,35 @@ fun ChatDetailScreen(
     }
 
     val listState = rememberLazyListState()
-    val visibleMessages = remember(messages, decrypted, searchQuery) {
+    val visibleMessages = remember(messages, decrypted, searchQuery, searchFilter, myUid) {
         val now = System.currentTimeMillis()
         val active = messages.filter { !it.isExpired(now) }
+        val byFilter = when (searchFilter) {
+            1 -> active.filter { !it.deleted && it.messageType == "image" }
+            2 -> active.filter { !it.deleted && (it.messageType == "file" || it.messageType == "video") }
+            3 -> active.filter {
+                !it.deleted && it.messageType == "text" && (decrypted[it.id] ?: it.ciphertext).contains("http", ignoreCase = true)
+            }
+            4 -> active.filter { !it.deleted && myUid in it.starredByUids }
+            else -> active
+        }
         val q = searchQuery.trim().lowercase()
-        if (q.isBlank()) active
-        else active.filter {
+        if (q.isBlank()) byFilter
+        else byFilter.filter {
             (decrypted[it.id] ?: it.ciphertext).lowercase().contains(q)
         }
     }
-    val photoMessages = remember(visibleMessages) {
+    val photoMessages = remember(visibleMessages, openedViewOnceIds, myUid, viewingPhotoId) {
         visibleMessages.filter {
-            !it.deleted && it.messageType == "image" &&
+            val isViewOnce = it.mediaName?.startsWith("viewonce_") == true
+            val blockedByViewOnce = isViewOnce && it.senderUid != myUid && it.id in openedViewOnceIds && it.id != viewingPhotoId
+            !it.deleted && it.messageType == "image" && !blockedByViewOnce &&
                 (!it.mediaBase64.isNullOrBlank() || (it.mediaChunkCount ?: 0) > 0)
         }
     }
 
     LaunchedEffect(visibleMessages.size) {
-        if (visibleMessages.isNotEmpty() && searchQuery.isBlank()) {
+        if (visibleMessages.isNotEmpty() && searchQuery.isBlank() && searchFilter == 0) {
             listState.animateScrollToItem(visibleMessages.lastIndex)
         }
     }
@@ -272,6 +319,25 @@ fun ChatDetailScreen(
         if (granted && recorder.start()) isRecording = true
         else if (!granted) viewModel.showToast("Microphone permission required for voice notes.")
     }
+    val sendLocationNow: () -> Unit = {
+        val targetConv = conv
+        if (targetConv != null) {
+            val loc = getBestLastKnownLocation(context)
+            if (loc != null) {
+                val lat = String.format(Locale.US, "%.6f", loc.latitude)
+                val lng = String.format(Locale.US, "%.6f", loc.longitude)
+                viewModel.sendTextMessage(targetConv, "📍 Location: https://maps.google.com/?q=$lat,$lng")
+            } else {
+                viewModel.showToast("Could not get location. Ensure GPS/Location is turned on.")
+            }
+        }
+    }
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val fine = results[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        val coarse = results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (fine || coarse) sendLocationNow()
+        else viewModel.showToast("Location permission required to share your pin.")
+    }
 
     if (conv == null) {
         Box(
@@ -292,16 +358,25 @@ fun ChatDetailScreen(
     if (cropCandidate != null) {
         StatusImageCropDialog(
             sourceBitmap = cropCandidate,
-            title = "Crop Photo",
-            confirmLabel = "Send Photo",
+            title = if (pendingPhotoViewOnce) "Crop View-Once Photo" else "Crop Photo",
+            confirmLabel = if (pendingPhotoViewOnce) "Send View-Once" else "Send Photo",
             defaultToOriginal = true,
-            onCancel = { pendingCropBitmap = null },
+            onCancel = {
+                pendingCropBitmap = null
+                pendingPhotoViewOnce = false
+            },
             onCropped = { croppedBmp ->
                 val targetConv = conv
-                val fileName = pendingCropFileName
-                val caption = input.ifBlank { null }
-                input = ""
+                val isViewOnce = pendingPhotoViewOnce
+                val rawName = pendingCropFileName.ifBlank { "photo.jpg" }
+                val fileName = if (isViewOnce && !rawName.startsWith("viewonce_")) "viewonce_$rawName" else rawName
+                val caption = if (isViewOnce) null else input.ifBlank { null }
+                if (!isViewOnce) {
+                    input = ""
+                    viewModel.clearDraft(targetConv.id)
+                }
                 pendingCropBitmap = null
+                pendingPhotoViewOnce = false
                 scope.launch {
                     val media = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         MediaUtils.compressBitmapToBase64(
@@ -356,23 +431,33 @@ fun ChatDetailScreen(
                     IconButton(onClick = onBack, modifier = Modifier.testTag("chat_back_button")) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = c.textPrimary)
                     }
-                    val headerAvatar = if (conv.type == "group") conv.avatarBase64 else userAvatars[conv.peerUid(myUid)]
+                    val headerPeerUid = if (conv.type == "direct") conv.peerUid(myUid) else ""
+                    val headerAvatar = if (conv.type == "group") conv.avatarBase64 else userAvatars[headerPeerUid]
+                    val localNickname = if (conv.type == "direct") contactNicknames[headerPeerUid].orEmpty() else ""
+                    val localPrivateNote = if (conv.type == "direct") contactNotes[headerPeerUid].orEmpty() else ""
+                    val headerTitle = localNickname.ifBlank { conv.displayTitle(myUid) }
                     LinkoAvatar(
-                        displayName = conv.displayTitle(myUid),
+                        displayName = headerTitle,
                         colorHex = conv.displayColor(myUid),
                         size = 40.dp,
                         avatarBase64 = headerAvatar,
                         badgeIcon = if (conv.type == "group") Icons.Outlined.Groups else null,
-                        modifier = Modifier.clickable { if (conv.type == "group") showGroupInfo = true }
+                        modifier = Modifier.clickable {
+                            if (conv.type == "group") showGroupInfo = true
+                            else showContactNote = true
+                        }
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { if (conv.type == "group") showGroupInfo = true }
+                            .clickable {
+                                if (conv.type == "group") showGroupInfo = true
+                                else showContactNote = true
+                            }
                     ) {
                         Text(
-                            text = conv.displayTitle(myUid),
+                            text = headerTitle,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = c.textPrimary,
                             maxLines = 1,
@@ -385,7 +470,7 @@ fun ChatDetailScreen(
                             if (conv.type == "direct") {
                                 Icon(Icons.Outlined.Lock, contentDescription = null, tint = c.accent, modifier = Modifier.size(11.dp))
                             }
-                            val peerPresence = if (conv.type == "direct") peerPresenceMap[conv.peerUid(myUid)] else null
+                            val peerPresence = if (conv.type == "direct") peerPresenceMap[headerPeerUid] else null
                             val peerIsOnline = peerPresence?.isCurrentlyOnline() == true
                             val presenceText = when {
                                 peerTyping -> "typing…"
@@ -402,8 +487,9 @@ fun ChatDetailScreen(
                                 168 -> " · 7d"
                                 else -> ""
                             }
+                            val noteSuffix = if (localPrivateNote.isNotBlank()) " · Note" else ""
                             Text(
-                                text = presenceText + timerSuffix,
+                                text = presenceText + timerSuffix + noteSuffix,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = when {
                                     peerTyping -> c.accent
@@ -447,6 +533,19 @@ fun ChatDetailScreen(
                                 onClick = { showMediaGallery = true; showMenu = false }
                             )
                             DropdownMenuItem(
+                                text = { Text("Chat wallpaper") },
+                                leadingIcon = { Icon(Icons.Outlined.Palette, null) },
+                                onClick = { showWallpaperPicker = true; showMenu = false }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Export chat (.txt)") },
+                                leadingIcon = { Icon(Icons.Outlined.Description, null) },
+                                onClick = {
+                                    showMenu = false
+                                    viewModel.exportConversationTranscript(context, conv, visibleMessages, decrypted)
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = {
                                     val label = when (conv.disappearingHours) {
                                         24 -> "Disappearing: 24h"
@@ -473,6 +572,11 @@ fun ChatDetailScreen(
                                 val peerUid = conv.peerUid(myUid)
                                 val isBlocked = peerUid in (myProfile?.blockedUids ?: emptyList())
                                 DropdownMenuItem(
+                                    text = { Text("Nickname & note") },
+                                    leadingIcon = { Icon(Icons.Outlined.EditNote, null) },
+                                    onClick = { showContactNote = true; showMenu = false }
+                                )
+                                DropdownMenuItem(
                                     text = { Text(if (isBlocked) "Unblock user" else "Block user") },
                                     leadingIcon = { Icon(Icons.Outlined.Block, null) },
                                     onClick = {
@@ -498,22 +602,39 @@ fun ChatDetailScreen(
                     }
                 }
                 if (searchOpen) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search in conversation…") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { searchQuery = ""; searchOpen = false }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Close search", tint = c.textSecondary)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Search in conversation…") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { searchQuery = ""; searchFilter = 0; searchOpen = false }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Close search", tint = c.textSecondary)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0 to "All", 1 to "Photos", 2 to "Files", 3 to "Links", 4 to "Starred").forEach { (id, label) ->
+                                FilterChip(
+                                    selected = searchFilter == id,
+                                    onClick = { searchFilter = id },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
                         }
                     }
                 }
@@ -551,13 +672,40 @@ fun ChatDetailScreen(
             }
         }
 
-        // Message List
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        // Message List with Wallpaper & optional Dot Matrix
+        val activePreset = remember(chatWallpaper) {
+            LINKO_WALLPAPERS.firstOrNull { it.id == chatWallpaper } ?: LINKO_WALLPAPERS.first()
+        }
+        val bgBrush = remember(chatWallpaper, c.isDark, c.canvas) {
+            wallpaperBrush(chatWallpaper, c.isDark, c.canvas)
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(bgBrush)
         ) {
+            if (activePreset.dotMatrix) {
+                val dotColor = if (c.isDark) Color.White.copy(alpha = 0.045f) else Color.Black.copy(alpha = 0.045f)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val step = 22.dp.toPx()
+                    var y = step / 2f
+                    while (y < size.height) {
+                        var x = step / 2f
+                        while (x < size.width) {
+                            drawCircle(color = dotColor, radius = 1.2.dp.toPx(), center = Offset(x, y))
+                            x += step
+                        }
+                        y += step
+                    }
+                }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
             items(visibleMessages, key = { it.id }) { msg ->
                 val isMine = msg.senderUid == myUid
                 val body = decrypted[msg.id] ?: msg.ciphertext
@@ -720,9 +868,46 @@ fun ChatDetailScreen(
                                         }
                                     }
                                     "image" -> {
-                                        val bmp = remember(msg.mediaBase64) { MediaUtils.decodeBase64ToBitmap(msg.mediaBase64) }
-                                        val hasMedia = bmp != null || (msg.mediaChunkCount ?: 0) > 0
-                                        if (bmp != null) {
+                                        val isViewOnce = msg.mediaName?.startsWith("viewonce_") == true
+                                        val alreadyOpened = isViewOnce && !isMine && msg.id in openedViewOnceIds
+                                        val bmp = remember(msg.mediaBase64, isViewOnce) {
+                                            if (isViewOnce) null else MediaUtils.decodeBase64ToBitmap(msg.mediaBase64)
+                                        }
+                                        val hasMedia = bmp != null || !msg.mediaBase64.isNullOrBlank() || (msg.mediaChunkCount ?: 0) > 0
+                                        if (isViewOnce) {
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = txtColor.copy(alpha = if (alreadyOpened) 0.06f else 0.14f),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable(enabled = !alreadyOpened && hasMedia) {
+                                                        viewingPhotoId = msg.id
+                                                    }
+                                                    .testTag("view_once_photo_${msg.id}")
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (alreadyOpened) Icons.Outlined.VisibilityOff else Icons.Outlined.Image,
+                                                        contentDescription = null,
+                                                        tint = if (alreadyOpened) txtColor.copy(alpha = 0.5f) else c.accent,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Text(
+                                                        text = when {
+                                                            alreadyOpened -> "Opened · View-once photo"
+                                                            isMine -> "View-once photo sent"
+                                                            else -> "View-once photo · Tap to view"
+                                                        },
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = if (alreadyOpened) txtColor.copy(alpha = 0.55f) else txtColor
+                                                    )
+                                                }
+                                            }
+                                        } else if (bmp != null) {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -793,26 +978,57 @@ fun ChatDetailScreen(
                                     "voice" -> {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = Modifier.clickable {
-                                                msg.mediaBase64?.let { b64 ->
-                                                    player.toggle(context, msg.id, b64) { playing ->
-                                                        playingMsgId = if (playing) msg.id else null
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.clickable {
+                                                    msg.mediaBase64?.let { b64 ->
+                                                        player.toggle(context, msg.id, b64, speed = voiceSpeed) { playing ->
+                                                            playingMsgId = if (playing) msg.id else null
+                                                        }
                                                     }
                                                 }
+                                            ) {
+                                                Icon(
+                                                    if (playingMsgId == msg.id) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                                    contentDescription = "Play voice note",
+                                                    tint = c.accent
+                                                )
+                                                Column {
+                                                    Text("Voice note", style = MaterialTheme.typography.titleSmall, color = txtColor)
+                                                    Text(
+                                                        MediaUtils.formatBytes(msg.mediaSizeBytes ?: 0),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = txtColor.copy(alpha = 0.6f)
+                                                    )
+                                                }
                                             }
-                                        ) {
-                                            Icon(
-                                                if (playingMsgId == msg.id) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
-                                                contentDescription = "Play voice note",
-                                                tint = c.accent
-                                            )
-                                            Column {
-                                                Text("Voice note", style = MaterialTheme.typography.titleSmall, color = txtColor)
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = txtColor.copy(alpha = 0.14f),
+                                                modifier = Modifier
+                                                    .clickable {
+                                                        voiceSpeed = when (voiceSpeed) {
+                                                            1.0f -> 1.5f
+                                                            1.5f -> 2.0f
+                                                            else -> 1.0f
+                                                        }
+                                                        player.setSpeed(voiceSpeed)
+                                                    }
+                                                    .testTag("voice_speed_${msg.id}")
+                                            ) {
+                                                val label = when (voiceSpeed) {
+                                                    1.5f -> "1.5x"
+                                                    2.0f -> "2x"
+                                                    else -> "1x"
+                                                }
                                                 Text(
-                                                    MediaUtils.formatBytes(msg.mediaSizeBytes ?: 0),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = txtColor.copy(alpha = 0.6f)
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = c.accent,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                                                 )
                                             }
                                         }
@@ -849,41 +1065,94 @@ fun ChatDetailScreen(
                                         }
                                     }
                                     else -> {
-                                        Text(
-                                            text = body,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = txtColor,
-                                            softWrap = true
-                                        )
-                                        val firstUrl = remember(body) {
-                                            Regex("https?://\\S+").find(body)?.value
+                                        val mapUrl = remember(body) {
+                                            Regex("https://maps\\.google\\.com/\\?q=\\S+").find(body)?.value
                                         }
-                                        if (firstUrl != null) {
-                                            Spacer(Modifier.height(6.dp))
+                                        val mentionColor = if (isMine && c.isDark) c.accent else c.accent
+                                        val annotated = remember(body, mentionColor) {
+                                            buildAnnotatedString {
+                                                var last = 0
+                                                Regex("@[a-zA-Z0-9_]{2,24}").findAll(body).forEach { m ->
+                                                    append(body.substring(last, m.range.first))
+                                                    withStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.SemiBold)) {
+                                                        append(m.value)
+                                                    }
+                                                    last = m.range.last + 1
+                                                }
+                                                if (last < body.length) append(body.substring(last))
+                                            }
+                                        }
+                                        if (mapUrl != null) {
+                                            val coords = mapUrl.substringAfter("?q=").take(32)
                                             Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = txtColor.copy(alpha = 0.09f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = txtColor.copy(alpha = 0.1f),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clickable {
                                                         runCatching {
-                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(firstUrl)))
-                                                        }.onFailure { viewModel.showToast("Could not open link.") }
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(mapUrl)))
+                                                        }.onFailure { viewModel.showToast("Could not open Maps.") }
                                                     }
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                 ) {
-                                                    Icon(Icons.Outlined.Link, null, tint = c.accent, modifier = Modifier.size(14.dp))
-                                                    Text(
-                                                        firstUrl.removePrefix("https://").removePrefix("http://").take(40),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = txtColor.copy(alpha = 0.85f),
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .clip(CircleShape)
+                                                            .background(c.accent),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(Icons.Outlined.LocationOn, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                                    }
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text("Shared Location", style = MaterialTheme.typography.titleSmall, color = txtColor)
+                                                        Text(coords, style = MaterialTheme.typography.labelSmall, color = txtColor.copy(alpha = 0.72f))
+                                                        Text("Tap to open in Maps", style = MaterialTheme.typography.labelSmall, color = c.accent)
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            Text(
+                                                text = annotated,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = txtColor,
+                                                softWrap = true
+                                            )
+                                            val firstUrl = remember(body) {
+                                                Regex("https?://\\S+").find(body)?.value
+                                            }
+                                            if (firstUrl != null) {
+                                                Spacer(Modifier.height(6.dp))
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = txtColor.copy(alpha = 0.09f),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            runCatching {
+                                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(firstUrl)))
+                                                            }.onFailure { viewModel.showToast("Could not open link.") }
+                                                        }
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Icon(Icons.Outlined.Link, null, tint = c.accent, modifier = Modifier.size(14.dp))
+                                                        Text(
+                                                            firstUrl.removePrefix("https://").removePrefix("http://").take(40),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = txtColor.copy(alpha = 0.85f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -978,7 +1247,10 @@ fun ChatDetailScreen(
                                                 1.dp,
                                                 if (uids.contains(myUid)) c.accent else c.border
                                             ),
-                                            modifier = Modifier.clickable { viewModel.toggleReaction(conv.id, msg, emoji) }
+                                            modifier = Modifier.combinedClickable(
+                                                onClick = { viewModel.toggleReaction(conv.id, msg, emoji) },
+                                                onLongClick = { reactionDetailsTarget = msg }
+                                            )
                                         ) {
                                             Text(
                                                 "$emoji ${uids.size}",
@@ -994,6 +1266,7 @@ fun ChatDetailScreen(
                     }
                 }
             }
+        }
         }
 
         // Composer Bar
@@ -1072,6 +1345,16 @@ fun ChatDetailScreen(
                                     leadingIcon = { Icon(Icons.Outlined.Image, null) },
                                     onClick = {
                                         showAttachMenu = false
+                                        pendingPhotoViewOnce = false
+                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("View-Once Photo") },
+                                    leadingIcon = { Icon(Icons.Outlined.VisibilityOff, null) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        pendingPhotoViewOnce = true
                                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                     }
                                 )
@@ -1080,6 +1363,7 @@ fun ChatDetailScreen(
                                     leadingIcon = { Icon(Icons.Outlined.CameraAlt, null) },
                                     onClick = {
                                         showAttachMenu = false
+                                        pendingPhotoViewOnce = false
                                         cameraCapture.launch(null)
                                     }
                                 )
@@ -1099,6 +1383,30 @@ fun ChatDetailScreen(
                                         filePicker.launch(arrayOf("*/*"))
                                     }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Share Location") },
+                                    leadingIcon = { Icon(Icons.Outlined.LocationOn, null) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                        if (hasFine || hasCoarse) sendLocationNow()
+                                        else locationPermission.launch(
+                                            arrayOf(
+                                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                                Manifest.permission.ACCESS_COARSE_LOCATION
+                                            )
+                                        )
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Fun Tools") },
+                                    leadingIcon = { Icon(Icons.Outlined.Casino, null) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        showFunTools = true
+                                    }
+                                )
                                 if (conv.type == "group") {
                                     DropdownMenuItem(
                                         text = { Text("Poll") },
@@ -1116,6 +1424,7 @@ fun ChatDetailScreen(
                             value = input,
                             onValueChange = {
                                 input = it
+                                viewModel.setDraft(conv.id, it)
                                 viewModel.setTyping(conv, it.isNotBlank())
                             },
                             placeholder = {
@@ -1186,6 +1495,7 @@ fun ChatDetailScreen(
                                         replyTarget = null
                                     }
                                     input = ""
+                                    viewModel.clearDraft(conv.id)
                                     viewModel.setTyping(conv, false)
                                 },
                                 modifier = Modifier
@@ -1222,9 +1532,11 @@ fun ChatDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (!msg.deleted) {
+                        val isMsgViewOnce = msg.mediaName?.startsWith("viewonce_") == true
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             QUICK_REACTIONS.forEach { emoji ->
                                 Text(
@@ -1238,6 +1550,27 @@ fun ChatDetailScreen(
                                         .padding(4.dp)
                                 )
                             }
+                            IconButton(
+                                onClick = {
+                                    emojiPickerTarget = msg
+                                    selectedMessage = null
+                                }
+                            ) {
+                                Icon(Icons.Outlined.Add, contentDescription = "More emojis", tint = c.textPrimary)
+                            }
+                        }
+                        if (msg.reactions.values.any { it.isNotEmpty() }) {
+                            TextButton(
+                                onClick = {
+                                    reactionDetailsTarget = msg
+                                    selectedMessage = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Outlined.Info, null, tint = c.accent)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Reaction details", color = c.textPrimary, modifier = Modifier.weight(1f))
+                            }
                         }
                         DotMatrixDivider()
                         TextButton(
@@ -1248,7 +1581,7 @@ fun ChatDetailScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Reply", color = c.textPrimary, modifier = Modifier.weight(1f))
                         }
-                        if (msg.messageType == "image" && (!msg.mediaBase64.isNullOrBlank() || (msg.mediaChunkCount ?: 0) > 0)) {
+                        if (msg.messageType == "image" && !isMsgViewOnce && (!msg.mediaBase64.isNullOrBlank() || (msg.mediaChunkCount ?: 0) > 0)) {
                             TextButton(
                                 onClick = {
                                     viewingPhotoId = msg.id
@@ -1479,6 +1812,7 @@ fun ChatDetailScreen(
             onLoadBitmap = { msg -> viewModel.loadChatPhotoBitmap(context, conv.id, msg) },
             onDownload = { msg, done -> viewModel.saveChatPhoto(context, conv.id, msg, done) },
             onShare = { msg -> viewModel.shareChatPhoto(context, conv.id, msg) },
+            onViewOnceOpened = { msgId -> viewModel.markViewOnceOpened(msgId) },
             onDismiss = { viewingPhotoId = null }
         )
     }
@@ -1518,6 +1852,70 @@ fun ChatDetailScreen(
             onSubmit = { reason -> viewModel.reportUser(conv.peerUid(myUid), reason) }
         )
     }
+
+    if (showWallpaperPicker) {
+        WallpaperPickerDialog(
+            selectedId = chatWallpaper,
+            onSelect = { viewModel.setChatWallpaper(it) },
+            onDismiss = { showWallpaperPicker = false }
+        )
+    }
+
+    if (showContactNote && conv.type == "direct") {
+        val peerUid = conv.peerUid(myUid)
+        ContactNoteDialog(
+            defaultName = conv.displayTitle(myUid),
+            initialNickname = contactNicknames[peerUid].orEmpty(),
+            initialNote = contactNotes[peerUid].orEmpty(),
+            onSave = { nick, note ->
+                viewModel.setContactNickname(peerUid, nick)
+                viewModel.setContactNote(peerUid, note)
+                viewModel.showToast("Saved locally on this phone")
+            },
+            onDismiss = { showContactNote = false }
+        )
+    }
+
+    if (showFunTools) {
+        FunToolsDialog(
+            onSendResult = { result -> viewModel.sendTextMessage(conv, result) },
+            onDismiss = { showFunTools = false }
+        )
+    }
+
+    emojiPickerTarget?.let { targetMsg ->
+        FullEmojiPickerDialog(
+            onPick = { emoji -> viewModel.toggleReaction(conv.id, targetMsg, emoji) },
+            onDismiss = { emojiPickerTarget = null }
+        )
+    }
+
+    reactionDetailsTarget?.let { targetMsg ->
+        ReactionDetailsDialog(
+            reactions = targetMsg.reactions,
+            memberNames = conv.memberNames,
+            myUid = myUid,
+            onDismiss = { reactionDetailsTarget = null }
+        )
+    }
+}
+
+@Suppress("MissingPermission")
+private fun getBestLastKnownLocation(context: Context): Location? {
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+    val providers = listOf(
+        LocationManager.GPS_PROVIDER,
+        LocationManager.NETWORK_PROVIDER,
+        LocationManager.PASSIVE_PROVIDER
+    )
+    var best: Location? = null
+    for (p in providers) {
+        val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+        if (best == null || loc.accuracy < best.accuracy) {
+            best = loc
+        }
+    }
+    return best
 }
 
 @Composable
