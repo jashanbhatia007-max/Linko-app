@@ -18,6 +18,7 @@ import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 sealed class UpdateDownloadState {
     data object Idle : UpdateDownloadState()
@@ -30,6 +31,8 @@ object LinkoUpdateManager {
 
     const val CURRENT_VERSION_CODE: Long = BuildConfig.VERSION_CODE.toLong()
     const val CURRENT_VERSION_NAME: String = BuildConfig.VERSION_NAME
+    private const val GITHUB_LATEST_RELEASE_API =
+        "https://api.github.com/repos/jashanbhatia007-max/Linko-app/releases/latest"
 
     fun isSafeHttpsUrl(raw: String): Boolean {
         if (raw.isBlank()) return false
@@ -46,15 +49,95 @@ object LinkoUpdateManager {
     }
 
     suspend fun fetchLatestConfig(context: Context): Result<AppUpdateConfig?> {
-        return try {
+        val firestoreCfg = runCatching {
             val dbId = context.getString(R.string.firestore_database_id)
             val db = FirebaseFirestore.getInstance(dbId)
             val snap = db.collection("appConfig").document("latest").get().await()
-            if (!snap.exists()) return Result.success(null)
-            val cfg = snap.toObject(AppUpdateConfig::class.java)
-            Result.success(cfg)
+            if (snap.exists()) snap.toObject(AppUpdateConfig::class.java) else null
+        }.getOrNull()
+
+        val githubCfg = fetchLatestFromGitHub().getOrNull()
+
+        val best = listOfNotNull(firestoreCfg, githubCfg)
+            .filter { isSafeHttpsUrl(it.downloadUrl) && it.latestVersionCode > 0L }
+            .maxByOrNull { it.latestVersionCode }
+
+        return if (best != null) {
+            Result.success(best)
+        } else {
+            Result.success(firestoreCfg ?: githubCfg)
+        }
+    }
+
+    private suspend fun fetchLatestFromGitHub(): Result<AppUpdateConfig?> = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL(GITHUB_LATEST_RELEASE_API)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 12_000
+                readTimeout = 15_000
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "LINKO-Android/$CURRENT_VERSION_NAME")
+            }
+            if (conn.responseCode !in 200..299) {
+                return@withContext Result.failure(IllegalStateException("GitHub API HTTP ${conn.responseCode}"))
+            }
+            val raw = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(raw)
+            val tag = json.optString("tag_name", "").trim()
+            val body = json.optString("body", "").trim()
+
+            // Parse tag format like "v1.2-b3" or fall back to body metadata
+            val tagMatch = Regex("^v?([0-9][0-9.]*)-b([0-9]+)$", RegexOption.IGNORE_CASE).find(tag)
+            var versionName = tagMatch?.groupValues?.getOrNull(1).orEmpty()
+            var versionCode = tagMatch?.groupValues?.getOrNull(2)?.toLongOrNull() ?: 0L
+
+            if (versionCode <= 0L) {
+                versionCode = Regex("`?latestVersionCode`?:\\s*`?([0-9]+)`?").find(body)
+                    ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+            }
+            if (versionName.isBlank()) {
+                versionName = Regex("`?latestVersionName`?:\\s*`?\"?([0-9][0-9.]*)\"?`?").find(body)
+                    ?.groupValues?.getOrNull(1).orEmpty().ifBlank { tag.removePrefix("v") }
+            }
+
+            var apkUrl = ""
+            val assets = json.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name", "")
+                    val dlUrl = asset.optString("browser_download_url", "")
+                    if (name.endsWith(".apk", ignoreCase = true) && isSafeHttpsUrl(dlUrl)) {
+                        apkUrl = dlUrl
+                        break
+                    }
+                }
+            }
+            if (apkUrl.isBlank()) return@withContext Result.success(null)
+
+            val sha256 = Regex("`?sha256`?:\\s*`?\"?([a-fA-F0-9]{64})\"?`?")
+                .find(body)?.groupValues?.getOrNull(1).orEmpty().lowercase()
+
+            val cleanNotes = body.substringBefore("**In-App Update Config").trim()
+                .ifBlank { "New features, improvements, and bug fixes." }
+
+            Result.success(
+                AppUpdateConfig(
+                    id = "github_latest",
+                    latestVersionCode = versionCode,
+                    latestVersionName = versionName,
+                    releaseNotes = cleanNotes,
+                    downloadUrl = apkUrl,
+                    forceUpdate = false,
+                    sha256 = sha256
+                )
+            )
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            conn?.disconnect()
         }
     }
 
