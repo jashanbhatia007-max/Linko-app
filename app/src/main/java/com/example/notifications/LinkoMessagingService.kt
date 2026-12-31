@@ -64,17 +64,13 @@ class LinkoMessagingService : FirebaseMessagingService() {
                     val convId = data["conversationId"].orEmpty()
                     val callerName = data["callerName"].orEmpty().ifBlank { "LINKO Contact" }
                     val isVideo = data["callType"] == "video"
-                    if (LinkoNotificationState.isAppInForeground) {
-                        LinkoCallService.showIncoming(ctx, callId, callerName, isVideo)
-                    } else {
-                        LinkoNotificationHelper.showIncomingCallPushNotification(
-                            context = ctx,
-                            callId = callId,
-                            conversationId = convId,
-                            callerName = callerName,
-                            isVideo = isVideo,
-                            hidePreview = maskContent
-                        )
+                    // Always launch full-screen looping ringing service (with safe fallback inside showIncoming).
+                    LinkoCallService.showIncoming(ctx, callId, callerName, isVideo, convId)
+                }
+                "call_cancel", "call_ended" -> {
+                    val callId = data["callId"].orEmpty()
+                    if (callId.isNotBlank()) {
+                        LinkoCallService.stopIfMatching(ctx, callId)
                     }
                 }
                 "status" -> {

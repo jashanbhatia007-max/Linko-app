@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.QrCode2
@@ -30,7 +29,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,8 +55,7 @@ import com.example.ui.theme.LinkoThemeTokens
 @Composable
 fun WelcomeAuthScreen(
     onAuthSuccess: () -> Unit,
-    onOpenRecovery: () -> Unit,
-    onOpenOfflineMesh: () -> Unit = {}
+    onOpenRecovery: () -> Unit
 ) {
     val c = LinkoThemeTokens.colors
     val scope = rememberCoroutineScope()
@@ -248,26 +245,6 @@ fun WelcomeAuthScreen(
                     Text(
                         text = "Restore / Open Backup Key",
                         style = MaterialTheme.typography.titleMedium
-                    )
-                }
-
-                TextButton(
-                    onClick = onOpenOfflineMesh,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_offline_mesh_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Hub,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = c.textSecondary
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Use Offline Mesh (No Internet)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = c.textSecondary
                     )
                 }
             }

@@ -51,12 +51,14 @@ object LinkoNotificationState {
 object LinkoNotificationHelper {
     const val CHANNEL_MESSAGES = "linko_messages"
     const val CHANNEL_STATUS = "linko_status"
-    const val CHANNEL_CALLS = "linko_calls_push"
+    const val CHANNEL_CALLS = "linko_calls_push_v2"
     const val CHANNEL_BACKGROUND_SYNC = "linko_background_sync"
+    const val CHANNEL_EVENTS = "linko_events"
 
     const val EXTRA_OPEN_CONVERSATION_ID = "extra_open_conversation_id"
     const val EXTRA_OPEN_TAB = "extra_open_tab"
     const val EXTRA_CALL_ID = "extra_call_id"
+    const val EXTRA_AUTO_ANSWER = "extra_auto_answer"
 
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -92,13 +94,23 @@ object LinkoNotificationHelper {
             setShowBadge(false)
         }
 
+        val ringtoneUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
         val calls = NotificationChannel(
             CHANNEL_CALLS,
             "Call Alerts",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = "Incoming voice and video call push alerts."
+            setSound(
+                ringtoneUri,
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
             enableVibration(true)
+            vibrationPattern = longArrayOf(0, 800, 700, 800, 1200)
+            lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
             setShowBadge(true)
         }
 
@@ -113,10 +125,22 @@ object LinkoNotificationHelper {
             enableVibration(false)
         }
 
+        val events = NotificationChannel(
+            CHANNEL_EVENTS,
+            "Events & Scheduled Messages",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Reminders for upcoming events and scheduled message confirmations."
+            enableVibration(true)
+            setShowBadge(true)
+        }
+
         nm.createNotificationChannel(messages)
         nm.createNotificationChannel(status)
         nm.createNotificationChannel(calls)
         nm.createNotificationChannel(sync)
+        nm.createNotificationChannel(events)
+        com.example.calls.LinkoCallService.ensureChannels(context)
     }
 
     fun showMessageNotification(
@@ -221,12 +245,26 @@ object LinkoNotificationHelper {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
+        val safeCaller = if (hidePreview) "LINKO Caller" else callerName.ifBlank { "LINKO Contact" }
         val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_AUTO_ANSWER, false)
             if (conversationId.isNotBlank()) {
                 putExtra(EXTRA_OPEN_CONVERSATION_ID, conversationId)
             }
+        }
+        val answerIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_AUTO_ANSWER, true)
+            if (conversationId.isNotBlank()) {
+                putExtra(EXTRA_OPEN_CONVERSATION_ID, conversationId)
+            }
+        }
+        val declineIntent = Intent(context, com.example.calls.LinkoCallService::class.java).apply {
+            action = com.example.calls.LinkoCallService.ACTION_DECLINE_CALL
+            putExtra(EXTRA_CALL_ID, callId)
         }
         val reqCode = (("call_$callId").hashCode() and 0x7FFFFFFF)
         val pending = PendingIntent.getActivity(
@@ -235,19 +273,146 @@ object LinkoNotificationHelper {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val answerPending = PendingIntent.getActivity(
+            context,
+            reqCode + 1,
+            answerIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val declinePending = PendingIntent.getService(
+            context,
+            reqCode + 2,
+            declineIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         val title = if (isVideo) "Incoming video call" else "Incoming voice call"
-        val body = if (hidePreview) "Tap to answer in LINKO" else "${callerName.ifBlank { "LINKO Contact" }} · Encrypted"
+        val body = if (hidePreview) "Tap to answer in LINKO" else "$safeCaller · Encrypted"
+        val ringtoneUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
+        val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setColor(ContextCompat.getColor(context, R.color.linko_accent_red))
-            .setContentTitle(title)
+            .setContentTitle(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) safeCaller else title)
             .setContentText(body)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setTimeoutAfter(45_000L)
+            .setSound(ringtoneUri)
+            .setVibrate(longArrayOf(0, 800, 700, 800, 1200))
             .setFullScreenIntent(pending, true)
+            .setContentIntent(pending)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val person = androidx.core.app.Person.Builder()
+                .setName(safeCaller)
+                .setImportant(true)
+                .build()
+            builder.setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(person, declinePending, answerPending)
+                    .setIsVideo(isVideo)
+            )
+        } else {
+            builder
+                .addAction(0, "Decline", declinePending)
+                .addAction(0, "Answer", answerPending)
+        }
+
+        val notification = builder.build().apply {
+            flags = flags or android.app.Notification.FLAG_INSISTENT
+        }
+
+        try {
+            NotificationManagerCompat.from(context).notify(reqCode, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun cancelIncomingCallPushNotification(context: Context, callId: String) {
+        if (callId.isBlank()) return
+        try {
+            val reqCode = (("call_$callId").hashCode() and 0x7FFFFFFF)
+            NotificationManagerCompat.from(context).cancel(reqCode)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun showEventReminderNotification(
+        context: Context,
+        eventId: String,
+        title: String,
+        whenLabel: String,
+        location: String
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_TAB, 2)
+        }
+        val reqCode = (("event_$eventId").hashCode() and 0x7FFFFFFF)
+        val pending = PendingIntent.getActivity(
+            context,
+            reqCode,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val body = buildString {
+            append(whenLabel)
+            if (location.isNotBlank()) append(" · $location")
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL_EVENTS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setColor(ContextCompat.getColor(context, R.color.linko_accent_red))
+            .setContentTitle("Upcoming Event: $title")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(reqCode, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun showScheduledSentNotification(
+        context: Context,
+        conversationId: String,
+        conversationTitle: String,
+        preview: String
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_CONVERSATION_ID, conversationId)
+        }
+        val reqCode = (("sch_sent_${conversationId}_${System.currentTimeMillis() / 1000}").hashCode() and 0x7FFFFFFF)
+        val pending = PendingIntent.getActivity(
+            context,
+            reqCode,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_EVENTS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setColor(ContextCompat.getColor(context, R.color.linko_accent_red))
+            .setContentTitle("Scheduled message sent to $conversationTitle")
+            .setContentText(preview.take(140))
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
             .setContentIntent(pending)
             .build()
 

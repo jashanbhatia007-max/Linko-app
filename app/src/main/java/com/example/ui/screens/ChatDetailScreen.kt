@@ -67,6 +67,7 @@ import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Forward
 import androidx.compose.material.icons.outlined.Groups
@@ -195,6 +196,8 @@ fun ChatDetailScreen(
     val openedViewOnceIds by viewModel.openedViewOnceIds.collectAsState()
     val contactNicknames by viewModel.contactNicknames.collectAsState()
     val contactNotes by viewModel.contactNotes.collectAsState()
+    val savedEvents by viewModel.events.collectAsState()
+    val allScheduled by viewModel.scheduledMessages.collectAsState()
 
     var input by remember(conversationId) { mutableStateOf(viewModel.getDraft(conversationId)) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -210,6 +213,9 @@ fun ChatDetailScreen(
     var showWallpaperPicker by remember { mutableStateOf(false) }
     var showContactNote by remember { mutableStateOf(false) }
     var showFunTools by remember { mutableStateOf(false) }
+    var showScheduleMsgDialog by remember { mutableStateOf(false) }
+    var showPickEventDialog by remember { mutableStateOf(false) }
+    var showCreateEventForChat by remember { mutableStateOf(false) }
     var emojiPickerTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var reactionDetailsTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var pendingPhotoViewOnce by remember { mutableStateOf(false) }
@@ -1065,6 +1071,20 @@ fun ChatDetailScreen(
                                         }
                                     }
                                     else -> {
+                                        val inviteEvent = remember(body) {
+                                            com.example.schedule.LinkoEventCodec.parseInviteMessage(body)
+                                        }
+                                        if (inviteEvent != null) {
+                                            val alreadySaved = savedEvents.any {
+                                                it.title == inviteEvent.title && it.dateTimeMs == inviteEvent.dateTimeMs
+                                            }
+                                            com.example.ui.components.EventInviteBubbleCard(
+                                                event = inviteEvent,
+                                                isMine = isMine,
+                                                alreadySaved = alreadySaved,
+                                                onSaveEvent = { viewModel.saveEvent(inviteEvent) }
+                                            )
+                                        } else {
                                         val mapUrl = remember(body) {
                                             Regex("https://maps\\.google\\.com/\\?q=\\S+").find(body)?.value
                                         }
@@ -1155,6 +1175,7 @@ fun ChatDetailScreen(
                                                     }
                                                 }
                                             }
+                                        }
                                         }
                                     }
                                 }
@@ -1329,6 +1350,45 @@ fun ChatDetailScreen(
                             }
                         }
                     }
+                    val convPendingScheduled = remember(allScheduled, conv.id) {
+                        allScheduled.filter {
+                            it.conversationId == conv.id && it.status == com.example.schedule.ScheduledMessage.STATUS_PENDING
+                        }
+                    }
+                    if (convPendingScheduled.isNotEmpty()) {
+                        val nextMsg = convPendingScheduled.minByOrNull { it.scheduledAtMs }
+                        if (nextMsg != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(c.accentSoft)
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Outlined.Schedule, null, tint = c.accent, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "${convPendingScheduled.size} scheduled · next ${com.example.schedule.ScheduleTimeUtils.formatDateTime(nextMsg.scheduledAtMs)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { viewModel.sendScheduledNow(nextMsg) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Send now", style = MaterialTheme.typography.labelSmall, color = c.accent)
+                                }
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1397,6 +1457,22 @@ fun ChatDetailScreen(
                                                 Manifest.permission.ACCESS_COARSE_LOCATION
                                             )
                                         )
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Schedule Message") },
+                                    leadingIcon = { Icon(Icons.Outlined.Schedule, null) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        showScheduleMsgDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Send Event") },
+                                    leadingIcon = { Icon(Icons.Outlined.Event, null) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        showPickEventDialog = true
                                     }
                                 )
                                 DropdownMenuItem(
@@ -1880,6 +1956,50 @@ fun ChatDetailScreen(
         FunToolsDialog(
             onSendResult = { result -> viewModel.sendTextMessage(conv, result) },
             onDismiss = { showFunTools = false }
+        )
+    }
+
+    if (showScheduleMsgDialog) {
+        com.example.ui.components.ScheduleMessageDialog(
+            myUid = myUid,
+            conversations = conversations,
+            preselectedConversation = conv,
+            initialText = input,
+            onDismiss = { showScheduleMsgDialog = false },
+            onSchedule = { targets, text, atMs ->
+                viewModel.scheduleMessage(targets, text, atMs)
+                input = ""
+                viewModel.clearDraft(conv.id)
+                showScheduleMsgDialog = false
+            }
+        )
+    }
+
+    if (showPickEventDialog) {
+        com.example.ui.components.PickEventToSendDialog(
+            events = savedEvents.filter { !it.isPast }.sortedBy { it.dateTimeMs },
+            onDismiss = { showPickEventDialog = false },
+            onPickEvent = { ev ->
+                viewModel.sendEventToConversations(ev, listOf(conv))
+                showPickEventDialog = false
+            },
+            onCreateNew = {
+                showPickEventDialog = false
+                showCreateEventForChat = true
+            }
+        )
+    }
+
+    if (showCreateEventForChat) {
+        com.example.ui.components.CreateEditEventDialog(
+            myUid = myUid,
+            conversations = conversations,
+            preselectedConversationIds = setOf(conv.id),
+            onDismiss = { showCreateEventForChat = false },
+            onSave = { ev, sendTo ->
+                viewModel.saveEvent(ev, alsoSendTo = if (sendTo.isEmpty()) listOf(conv) else sendTo)
+                showCreateEventForChat = false
+            }
         )
     }
 

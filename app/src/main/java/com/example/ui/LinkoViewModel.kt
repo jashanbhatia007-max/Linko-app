@@ -25,8 +25,16 @@ import com.example.data.StatusUpdate
 import com.example.data.StatusViewDoc
 import com.example.data.UriMediaMeta
 import com.example.data.UserProfile
+import com.example.schedule.LinkoEvent
+import com.example.schedule.LinkoEventCodec
+import com.example.schedule.LinkoScheduleAlarm
+import com.example.schedule.LinkoScheduleStore
+import com.example.schedule.ScheduleTimeUtils
+import com.example.schedule.ScheduledMessage
+import com.example.R
 import com.example.updates.LinkoUpdateManager
 import com.example.updates.UpdateDownloadState
+import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.io.File
 import java.security.MessageDigest
@@ -40,6 +48,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 class LinkoViewModel(
     val uid: String,
@@ -213,16 +222,24 @@ class LinkoViewModel(
     private val _statusViews = MutableStateFlow<List<StatusViewDoc>>(emptyList())
     val statusViews: StateFlow<List<StatusViewDoc>> = _statusViews.asStateFlow()
 
+    private val _events = MutableStateFlow<List<LinkoEvent>>(emptyList())
+    val events: StateFlow<List<LinkoEvent>> = _events.asStateFlow()
+
+    private val _scheduledMessages = MutableStateFlow<List<ScheduledMessage>>(emptyList())
+    val scheduledMessages: StateFlow<List<ScheduledMessage>> = _scheduledMessages.asStateFlow()
+
     private var messageJob: Job? = null
     private var statusViewsJob: Job? = null
     private var timeoutJob: Job? = null
     private var presenceHeartbeatJob: Job? = null
+    private var schedulerTickerJob: Job? = null
     private val presenceJobs = mutableMapOf<String, Job>()
     private var lastRingingCallId: String? = null
     private var pendingConversation: Conversation? = null
 
     init {
         startObservers()
+        initScheduleAndEvents()
     }
 
     private fun startObservers() {
@@ -388,29 +405,40 @@ class LinkoViewModel(
 
     private fun handleIncomingCallsUpdate(list: List<IncomingCall>) {
         val current = _activeCall.value
+        val nowMs = System.currentTimeMillis()
         if (current != null) {
             val updated = list.firstOrNull { it.id == current.id }
             if (updated != null) {
                 _activeCall.value = updated
+                if (updated.status == "accepted") {
+                    LinkoNotificationHelper.cancelIncomingCallPushNotification(appContext, updated.id)
+                }
                 if (updated.status in listOf("declined", "missed", "ended")) {
-                    LinkoCallService.stop(appContext)
+                    LinkoCallService.stopIfMatching(appContext, updated.id)
                     timeoutJob?.cancel()
                 }
             }
         } else {
             val blocked = _profile.value?.blockedUids ?: emptyList()
-            val incoming = list.firstOrNull {
-                it.calleeUid == uid && it.callerUid !in blocked && it.status == "ringing" && it.id != lastRingingCallId
+            val incoming = list.firstOrNull { call ->
+                val createdMs = call.createdAt?.toDate()?.time
+                val isFresh = createdMs == null || (nowMs - createdMs) in -10_000L..60_000L
+                call.calleeUid == uid &&
+                    call.callerUid !in blocked &&
+                    call.status == "ringing" &&
+                    isFresh &&
+                    call.id != lastRingingCallId
             }
             if (incoming != null) {
                 lastRingingCallId = incoming.id
                 LinkoNotificationState.markAndCheckCallNotified(incoming.id)
                 _activeCall.value = incoming
                 LinkoCallService.showIncoming(
-                    appContext,
-                    incoming.id,
-                    incoming.callerName,
-                    incoming.callType == "video"
+                    context = appContext,
+                    callId = incoming.id,
+                    callerName = incoming.callerName,
+                    isVideo = incoming.callType == "video",
+                    conversationId = incoming.conversationId
                 )
             }
         }
@@ -664,6 +692,12 @@ class LinkoViewModel(
         viewModelScope.launch {
             prefs.setHideNotificationPreviews(enabled)
             _snackbarMessage.value = if (enabled) "Message previews hidden" else "Message previews visible"
+        }
+    }
+
+    fun ensureBackgroundCallServiceRunning() {
+        if (pushNotificationsEnabled.value && LinkoNotificationHelper.hasNotificationPermission(appContext)) {
+            LinkoBackgroundSyncService.start(appContext)
         }
     }
 
@@ -1330,7 +1364,7 @@ class LinkoViewModel(
             val res = chatRepo.createCall(me, peerUid, peerName, peerHandle, peerColor, conv.id, callType)
             res.onSuccess { call ->
                 _activeCall.value = call
-                LinkoCallService.showActive(appContext, peerName, callType == "video")
+                LinkoCallService.showActive(appContext, peerName, callType == "video", call.id)
                 startMissedCallTimeout(call, conv, me)
             }.onFailure {
                 _snackbarMessage.value = it.localizedMessage ?: "Could not start call."
@@ -1348,15 +1382,70 @@ class LinkoViewModel(
                 val msgType = if (call.callType == "video") "missed_video" else "missed_voice"
                 val label = if (call.callType == "video") "Missed video call" else "Missed voice call"
                 chatRepo.sendMessage(conv, me, msgType, label)
-                LinkoCallService.stop(appContext)
+                LinkoCallService.stopIfMatching(appContext, call.id)
+            }
+        }
+    }
+
+    fun handleNotificationCallIntent(callId: String, autoAnswer: Boolean) {
+        if (callId.isBlank()) return
+        if (callId == LinkoCallService.TEST_CALL_ID) {
+            LinkoCallService.stop(appContext)
+            _snackbarMessage.value = if (autoAnswer) {
+                "Test call answered — incoming alerts work!"
+            } else {
+                "Test incoming call opened — alerts work!"
+            }
+            return
+        }
+        viewModelScope.launch {
+            val cached = _activeCall.value?.takeIf { it.id == callId }
+                ?: _calls.value.firstOrNull { it.id == callId }
+            val call = cached ?: runCatching {
+                val dbId = appContext.getString(R.string.firestore_database_id)
+                FirebaseFirestore.getInstance(dbId)
+                    .collection("incomingCalls")
+                    .document(callId)
+                    .get()
+                    .await()
+                    .toObject(IncomingCall::class.java)
+            }.getOrNull()
+
+            if (call == null) {
+                LinkoCallService.stopIfMatching(appContext, callId)
+                _snackbarMessage.value = "Call is no longer active."
+                return@launch
+            }
+            when (call.status) {
+                "ringing" -> {
+                    lastRingingCallId = call.id
+                    _activeCall.value = call
+                    if (autoAnswer) {
+                        answerCall(call)
+                    }
+                }
+                "accepted" -> {
+                    _activeCall.value = call
+                    LinkoNotificationHelper.cancelIncomingCallPushNotification(appContext, call.id)
+                }
+                else -> {
+                    LinkoCallService.stopIfMatching(appContext, call.id)
+                    _snackbarMessage.value = if (call.status == "missed") {
+                        "Missed call from ${call.callerName}"
+                    } else {
+                        "Call already ended"
+                    }
+                }
             }
         }
     }
 
     fun answerCall(call: IncomingCall) {
+        _activeCall.value = call.copy(status = "accepted")
+        LinkoNotificationHelper.cancelIncomingCallPushNotification(appContext, call.id)
+        LinkoCallService.showActive(appContext, call.callerName, call.callType == "video", call.id)
         viewModelScope.launch {
             chatRepo.updateCallStatus(call.id, "accepted")
-            LinkoCallService.showActive(appContext, call.callerName, call.callType == "video")
         }
     }
 
@@ -1364,7 +1453,7 @@ class LinkoViewModel(
         viewModelScope.launch {
             timeoutJob?.cancel()
             chatRepo.updateCallStatus(call.id, "declined")
-            LinkoCallService.stop(appContext)
+            LinkoCallService.stopIfMatching(appContext, call.id)
             _activeCall.value = null
         }
     }
@@ -1373,7 +1462,7 @@ class LinkoViewModel(
         viewModelScope.launch {
             timeoutJob?.cancel()
             chatRepo.updateCallStatus(call.id, "ended")
-            LinkoCallService.stop(appContext)
+            LinkoCallService.stopIfMatching(appContext, call.id)
             _activeCall.value = null
         }
     }
@@ -1433,6 +1522,212 @@ class LinkoViewModel(
         }
     }
 
+    private fun initScheduleAndEvents() {
+        LinkoScheduleStore.setActiveUid(appContext, uid)
+        _events.value = LinkoScheduleStore.loadEvents(appContext, uid)
+        _scheduledMessages.value = LinkoScheduleStore.loadScheduledMessages(appContext, uid)
+        LinkoScheduleAlarm.rescheduleAll(appContext, uid)
+
+        schedulerTickerJob?.cancel()
+        schedulerTickerJob = viewModelScope.launch {
+            while (true) {
+                delay(12_000L)
+                processDueScheduledItems()
+            }
+        }
+    }
+
+    fun refreshScheduleFromDisk() {
+        _events.value = LinkoScheduleStore.loadEvents(appContext, uid)
+        _scheduledMessages.value = LinkoScheduleStore.loadScheduledMessages(appContext, uid)
+    }
+
+    private suspend fun processDueScheduledItems() {
+        val now = System.currentTimeMillis()
+        // Refresh in case AlarmReceiver fired in the background
+        val latestEvents = LinkoScheduleStore.loadEvents(appContext, uid)
+        latestEvents.forEach { ev ->
+            val trig = ev.reminderTriggerMs
+            if (!ev.reminderSent && trig != null && trig <= now) {
+                val updated = ev.copy(reminderSent = true)
+                LinkoScheduleStore.upsertEvent(appContext, uid, updated)
+                LinkoNotificationHelper.showEventReminderNotification(
+                    context = appContext,
+                    eventId = ev.id,
+                    title = ev.title,
+                    whenLabel = ScheduleTimeUtils.formatDateTime(ev.dateTimeMs),
+                    location = ev.location
+                )
+            }
+        }
+        _events.value = LinkoScheduleStore.loadEvents(appContext, uid)
+
+        val me = _profile.value
+        val convs = _conversations.value
+        val latestMsgs = LinkoScheduleStore.loadScheduledMessages(appContext, uid)
+        var deliveredAny = false
+        latestMsgs.forEach { msg ->
+            if (msg.status == ScheduledMessage.STATUS_PENDING && msg.scheduledAtMs <= now && me != null) {
+                val conv = convs.firstOrNull { it.id == msg.conversationId } ?: return@forEach
+                if (!LinkoScheduleStore.tryClaimMessage(msg.id)) return@forEach
+                try {
+                    val res = chatRepo.sendMessage(conv, me, "text", msg.text)
+                    if (res.isSuccess) {
+                        LinkoScheduleStore.upsertScheduledMessage(
+                            appContext,
+                            uid,
+                            msg.copy(
+                                status = ScheduledMessage.STATUS_SENT,
+                                sentAtMs = System.currentTimeMillis(),
+                                errorMessage = null
+                            )
+                        )
+                        LinkoScheduleAlarm.cancelMessageAlarm(appContext, msg.id)
+                        LinkoNotificationHelper.showScheduledSentNotification(
+                            context = appContext,
+                            conversationId = conv.id,
+                            conversationTitle = msg.conversationTitle,
+                            preview = msg.text
+                        )
+                        deliveredAny = true
+                    } else {
+                        LinkoScheduleStore.upsertScheduledMessage(
+                            appContext,
+                            uid,
+                            msg.copy(
+                                status = ScheduledMessage.STATUS_FAILED,
+                                errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Failed to send"
+                            )
+                        )
+                    }
+                } finally {
+                    LinkoScheduleStore.releaseMessageClaim(msg.id)
+                }
+            }
+        }
+        _scheduledMessages.value = LinkoScheduleStore.loadScheduledMessages(appContext, uid)
+        if (deliveredAny) {
+            _snackbarMessage.value = "Scheduled message sent"
+        }
+    }
+
+    fun saveEvent(
+        event: LinkoEvent,
+        alsoSendTo: List<Conversation> = emptyList()
+    ) {
+        val me = _profile.value
+        val normalized = event.copy(
+            title = event.title.trim().take(80),
+            location = event.location.trim().take(100),
+            note = event.note.trim().take(240),
+            reminderSent = false,
+            createdByName = event.createdByName.ifBlank { me?.displayName.orEmpty() }
+        )
+        if (normalized.title.isBlank()) return
+        val updated = LinkoScheduleStore.upsertEvent(appContext, uid, normalized)
+        _events.value = updated
+        LinkoScheduleAlarm.scheduleEventReminder(appContext, uid, normalized)
+
+        if (alsoSendTo.isNotEmpty() && me != null) {
+            sendEventToConversations(normalized, alsoSendTo)
+        } else {
+            _snackbarMessage.value = "Event saved"
+        }
+    }
+
+    fun deleteEvent(eventId: String) {
+        LinkoScheduleAlarm.cancelEventReminder(appContext, eventId)
+        _events.value = LinkoScheduleStore.deleteEvent(appContext, uid, eventId)
+        _snackbarMessage.value = "Event removed"
+    }
+
+    fun sendEventToConversations(event: LinkoEvent, targets: List<Conversation>) {
+        val me = _profile.value ?: return
+        if (targets.isEmpty()) return
+        val encoded = LinkoEventCodec.encodeInviteMessage(event, me.displayName)
+        viewModelScope.launch {
+            var sent = 0
+            targets.forEach { conv ->
+                val res = chatRepo.sendMessage(conv, me, "text", encoded)
+                if (res.isSuccess) sent++
+            }
+            _snackbarMessage.value = when (sent) {
+                0 -> "Could not send event invite"
+                1 -> "Event sent to ${targets.first().displayTitle(uid)}"
+                else -> "Event sent to $sent chats"
+            }
+        }
+    }
+
+    fun scheduleMessage(
+        targets: List<Conversation>,
+        text: String,
+        scheduledAtMs: Long,
+        existingId: String? = null
+    ) {
+        val clean = text.trim()
+        if (clean.isBlank() || targets.isEmpty()) return
+        val safeAt = scheduledAtMs.coerceAtLeast(System.currentTimeMillis() + 5_000L)
+        targets.forEach { conv ->
+            val msg = ScheduledMessage(
+                id = if (existingId != null && targets.size == 1) existingId else java.util.UUID.randomUUID().toString(),
+                conversationId = conv.id,
+                conversationTitle = conv.displayTitle(uid),
+                text = clean,
+                scheduledAtMs = safeAt,
+                status = ScheduledMessage.STATUS_PENDING
+            )
+            _scheduledMessages.value = LinkoScheduleStore.upsertScheduledMessage(appContext, uid, msg)
+            LinkoScheduleAlarm.scheduleMessageAlarm(appContext, uid, msg)
+        }
+        val whenLabel = ScheduleTimeUtils.formatDateTime(safeAt)
+        _snackbarMessage.value = if (targets.size == 1) {
+            "Scheduled for $whenLabel"
+        } else {
+            "Scheduled for ${targets.size} chats · $whenLabel"
+        }
+    }
+
+    fun sendScheduledNow(msg: ScheduledMessage) {
+        val me = _profile.value ?: return
+        val conv = _conversations.value.firstOrNull { it.id == msg.conversationId } ?: run {
+            _snackbarMessage.value = "Conversation not found"
+            return
+        }
+        LinkoScheduleAlarm.cancelMessageAlarm(appContext, msg.id)
+        viewModelScope.launch {
+            val res = chatRepo.sendMessage(conv, me, "text", msg.text)
+            if (res.isSuccess) {
+                _scheduledMessages.value = LinkoScheduleStore.upsertScheduledMessage(
+                    appContext,
+                    uid,
+                    msg.copy(
+                        status = ScheduledMessage.STATUS_SENT,
+                        sentAtMs = System.currentTimeMillis(),
+                        errorMessage = null
+                    )
+                )
+                _snackbarMessage.value = "Sent to ${msg.conversationTitle}"
+            } else {
+                _scheduledMessages.value = LinkoScheduleStore.upsertScheduledMessage(
+                    appContext,
+                    uid,
+                    msg.copy(
+                        status = ScheduledMessage.STATUS_FAILED,
+                        errorMessage = res.exceptionOrNull()?.localizedMessage ?: "Send failed"
+                    )
+                )
+                _snackbarMessage.value = "Could not send message"
+            }
+        }
+    }
+
+    fun deleteScheduledMessage(msgId: String) {
+        LinkoScheduleAlarm.cancelMessageAlarm(appContext, msgId)
+        _scheduledMessages.value = LinkoScheduleStore.deleteScheduledMessage(appContext, uid, msgId)
+        _snackbarMessage.value = "Scheduled message deleted"
+    }
+
     override fun onCleared() {
         if (LinkoNotificationState.activeConversationId == _selectedConversationId.value) {
             LinkoNotificationState.activeConversationId = null
@@ -1441,6 +1736,7 @@ class LinkoViewModel(
         statusViewsJob?.cancel()
         timeoutJob?.cancel()
         presenceHeartbeatJob?.cancel()
+        schedulerTickerJob?.cancel()
         presenceJobs.values.forEach { it.cancel() }
         presenceJobs.clear()
         LinkoCallService.stop(appContext)

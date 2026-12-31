@@ -15,12 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
-import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -67,12 +67,10 @@ import com.example.ui.components.AppLockOverlay
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.CallOverlay
 import com.example.ui.components.QrConnectModal
-import com.example.mesh.LinkoMeshEngine
-import com.example.mesh.MeshIdentity
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsScreen
+import com.example.ui.screens.EventsScreen
 import com.example.ui.screens.FindScreen
-import com.example.ui.screens.MeshScreen
 import com.example.ui.screens.OnboardingProfileScreen
 import com.example.ui.screens.RecoveryScreen
 import com.example.ui.screens.SettingsScreen
@@ -108,6 +106,8 @@ class MainActivity : ComponentActivity() {
     private var pendingDeepLink = mutableStateOf<String?>(null)
     private var pendingConversationId = mutableStateOf<String?>(null)
     private var pendingOpenTab = mutableStateOf<Int?>(null)
+    private var pendingCallId = mutableStateOf<String?>(null)
+    private var pendingAutoAnswerCall = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -133,7 +133,13 @@ class MainActivity : ComponentActivity() {
                     openConversationId = pendingConversationId.value,
                     onOpenConversationConsumed = { pendingConversationId.value = null },
                     openTab = pendingOpenTab.value,
-                    onOpenTabConsumed = { pendingOpenTab.value = null }
+                    onOpenTabConsumed = { pendingOpenTab.value = null },
+                    openCallId = pendingCallId.value,
+                    autoAnswerCall = pendingAutoAnswerCall.value,
+                    onOpenCallConsumed = {
+                        pendingCallId.value = null
+                        pendingAutoAnswerCall.value = false
+                    }
                 )
             }
         }
@@ -154,6 +160,12 @@ class MainActivity : ComponentActivity() {
         if (intent.hasExtra(LinkoNotificationHelper.EXTRA_OPEN_TAB)) {
             pendingOpenTab.value = intent.getIntExtra(LinkoNotificationHelper.EXTRA_OPEN_TAB, 0)
         }
+        intent.getStringExtra(LinkoNotificationHelper.EXTRA_CALL_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { callId ->
+                pendingCallId.value = callId
+                pendingAutoAnswerCall.value = intent.getBooleanExtra(LinkoNotificationHelper.EXTRA_AUTO_ANSWER, false)
+            }
     }
 }
 
@@ -164,16 +176,15 @@ private fun LinkoAppRoot(
     openConversationId: String?,
     onOpenConversationConsumed: () -> Unit,
     openTab: Int?,
-    onOpenTabConsumed: () -> Unit
+    onOpenTabConsumed: () -> Unit,
+    openCallId: String?,
+    autoAnswerCall: Boolean,
+    onOpenCallConsumed: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { LinkoPreferences(context.applicationContext) }
     val darkTheme by prefs.darkTheme.collectAsState(initial = true)
-    val meshEngine = remember { LinkoMeshEngine(context.applicationContext) }
-    DisposableEffect(Unit) {
-        onDispose { meshEngine.destroy() }
-    }
 
     val firebaseReady = remember {
         runCatching {
@@ -200,7 +211,6 @@ private fun LinkoAppRoot(
 
     var currentUser by remember { mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull()) }
     var inRecoveryMode by remember { mutableStateOf(false) }
-    var inOfflineMeshMode by remember { mutableStateOf(false) }
 
     // Preserve recovery input across anonymous sign-in transition
     var savedRecoveryKey by remember { mutableStateOf("") }
@@ -219,13 +229,7 @@ private fun LinkoAppRoot(
         val c = LinkoThemeTokens.colors
 
         if (currentUser == null) {
-            if (inOfflineMeshMode) {
-                MeshScreen(
-                    engine = meshEngine,
-                    isStandaloneOffline = true,
-                    onBack = { inOfflineMeshMode = false }
-                )
-            } else if (inRecoveryMode) {
+            if (inRecoveryMode) {
                 RecoveryScreen(
                     isSignedIn = false,
                     viewModel = null,
@@ -247,8 +251,7 @@ private fun LinkoAppRoot(
             } else {
                 WelcomeAuthScreen(
                     onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-                    onOpenRecovery = { inRecoveryMode = true },
-                    onOpenOfflineMesh = { inOfflineMeshMode = true }
+                    onOpenRecovery = { inRecoveryMode = true }
                 )
             }
         } else {
@@ -308,7 +311,6 @@ private fun LinkoAppRoot(
                 } else {
                     MainLinkoShell(
                         viewModel = vm,
-                        meshEngine = meshEngine,
                         darkTheme = darkTheme,
                         onToggleDarkTheme = { enabled ->
                             scope.launch { prefs.setDarkTheme(enabled) }
@@ -325,7 +327,10 @@ private fun LinkoAppRoot(
                         openConversationId = openConversationId,
                         onOpenConversationConsumed = onOpenConversationConsumed,
                         openTab = openTab,
-                        onOpenTabConsumed = onOpenTabConsumed
+                        onOpenTabConsumed = onOpenTabConsumed,
+                        openCallId = openCallId,
+                        autoAnswerCall = autoAnswerCall,
+                        onOpenCallConsumed = onOpenCallConsumed
                     )
                 }
             }
@@ -336,7 +341,6 @@ private fun LinkoAppRoot(
 @Composable
 private fun MainLinkoShell(
     viewModel: LinkoViewModel,
-    meshEngine: LinkoMeshEngine,
     darkTheme: Boolean,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSignOut: () -> Unit,
@@ -345,7 +349,10 @@ private fun MainLinkoShell(
     openConversationId: String?,
     onOpenConversationConsumed: () -> Unit,
     openTab: Int?,
-    onOpenTabConsumed: () -> Unit
+    onOpenTabConsumed: () -> Unit,
+    openCallId: String?,
+    autoAnswerCall: Boolean,
+    onOpenCallConsumed: () -> Unit
 ) {
     val c = LinkoThemeTokens.colors
     val profile by viewModel.profile.collectAsState()
@@ -356,20 +363,6 @@ private fun MainLinkoShell(
     val blockScreenshots by viewModel.blockScreenshots.collectAsState()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-
-    LaunchedEffect(profile) {
-        profile?.let { me ->
-            meshEngine.configureIdentity(
-                identity = MeshIdentity(
-                    linkoId = me.linkoId,
-                    handle = me.handle,
-                    displayName = me.displayName,
-                    colorHex = me.avatarColor
-                ),
-                defaultTtl = me.defaultTtl
-            )
-        }
-    }
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showQrModal by remember { mutableStateOf(false) }
@@ -397,6 +390,7 @@ private fun MainLinkoShell(
                 Lifecycle.Event.ON_RESUME -> {
                     LinkoNotificationState.isAppInForeground = true
                     viewModel.startPresenceHeartbeat()
+                    viewModel.ensureBackgroundCallServiceRunning()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     LinkoNotificationState.isAppInForeground = false
@@ -451,6 +445,13 @@ private fun MainLinkoShell(
         }
     }
 
+    LaunchedEffect(openCallId, autoAnswerCall) {
+        if (!openCallId.isNullOrBlank()) {
+            viewModel.handleNotificationCallIntent(openCallId, autoAnswerCall)
+            onOpenCallConsumed()
+        }
+    }
+
     if (!lockInitialized) {
         Box(
             modifier = Modifier
@@ -489,7 +490,7 @@ private fun MainLinkoShell(
                         val tabs = listOf(
                             Triple("Chats", Icons.Filled.ChatBubble, Icons.Outlined.ChatBubbleOutline),
                             Triple("Status", Icons.Filled.RadioButtonChecked, Icons.Outlined.RadioButtonChecked),
-                            Triple("Mesh", Icons.Filled.Hub, Icons.Outlined.Hub),
+                            Triple("Events", Icons.Filled.Event, Icons.Outlined.Event),
                             Triple("Find", Icons.Filled.Search, Icons.Outlined.Search),
                             Triple("Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
                         )
@@ -531,7 +532,7 @@ private fun MainLinkoShell(
                             onOpenFind = { currentTab = 3 }
                         )
                         1 -> StatusScreen(viewModel = viewModel)
-                        2 -> MeshScreen(engine = meshEngine)
+                        2 -> EventsScreen(viewModel = viewModel)
                         3 -> FindScreen(
                             viewModel = viewModel,
                             onOpenQr = { showQrModal = true },

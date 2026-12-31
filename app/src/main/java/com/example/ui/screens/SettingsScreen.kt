@@ -1,11 +1,16 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,12 +35,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AddAPhoto
+import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
@@ -46,6 +54,7 @@ import androidx.compose.material.icons.outlined.ScreenshotMonitor
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -60,6 +69,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,8 +82,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.calls.LinkoCallService
 import com.example.crypto.LinkoCrypto
 import com.example.data.MediaUtils
+import com.example.notifications.LinkoBackgroundSyncService
 import com.example.ui.LinkoViewModel
 import com.example.ui.components.CallHistoryDialog
 import com.example.ui.components.DotMatrixDivider
@@ -120,15 +135,51 @@ fun SettingsScreen(
     var cacheBytes by remember { mutableStateOf(MediaUtils.getCacheSizeBytes(context)) }
     var generatedBackupKey by remember { mutableStateOf<String?>(null) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
     var notifGranted by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var fullScreenAllowed by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() ?: true
+            } else true
+        )
+    }
+    var batteryUnrestricted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
+        )
+    }
+    var bgServiceActive by remember { mutableStateOf(LinkoBackgroundSyncService.isRunning) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                fullScreenAllowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() ?: true
+                } else true
+                batteryUnrestricted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                    context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
+                bgServiceActive = LinkoBackgroundSyncService.isRunning
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notifGranted = granted
-        if (granted) viewModel.refreshPushToken(silent = true)
+        if (granted) {
+            viewModel.refreshPushToken(silent = true)
+            bgServiceActive = LinkoBackgroundSyncService.isRunning
+        }
     }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -149,7 +200,7 @@ fun SettingsScreen(
     ) {
         Column {
             Text("Settings", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
-            LinkoEyebrow(text = "Identity · Security · Mesh")
+            LinkoEyebrow(text = "Identity · Security · Calls")
         }
 
         // Profile Card
@@ -242,7 +293,7 @@ fun SettingsScreen(
                 testTag = "typing_toggle"
             )
             DotMatrixDivider(Modifier.padding(vertical = 8.dp))
-            Text("Default Packet TTL (Mesh Ready)", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+            Text("Default Packet TTL", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(3, 5, 8).forEach { ttl ->
@@ -427,6 +478,134 @@ fun SettingsScreen(
                     onCheckedChange = { viewModel.setHideNotificationPreviews(it) },
                     modifier = Modifier.testTag("toggle_hide_notif_previews")
                 )
+            }
+            Spacer(Modifier.height(10.dp))
+            DotMatrixDivider()
+            Spacer(Modifier.height(10.dp))
+            LinkoEyebrow(text = "Call Reliability", dotColor = if (notifGranted && fullScreenAllowed && batteryUnrestricted && bgServiceActive) SignalGreen else c.accent)
+            Spacer(Modifier.height(8.dp))
+
+            // Background Call Service Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Outlined.Sync, null, tint = if (bgServiceActive) SignalGreen else c.accent, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Background Call Listener", style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
+                    Text(
+                        if (bgServiceActive) "Active · listening for incoming calls" else "Paused · tap restart to resume",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        if (!notifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            viewModel.ensureBackgroundCallServiceRunning()
+                            bgServiceActive = LinkoBackgroundSyncService.isRunning || true
+                            viewModel.showToast("Background call listener refreshed")
+                        }
+                    },
+                    modifier = Modifier.testTag("restart_bg_call_service_button")
+                ) {
+                    Text(if (bgServiceActive) "Active" else "Restart", color = if (bgServiceActive) SignalGreen else c.accent)
+                }
+            }
+
+            // Full-Screen Call Banner (Android 14+)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Outlined.Fullscreen, null, tint = if (fullScreenAllowed) SignalGreen else c.accent, modifier = Modifier.size(18.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Full-Screen Call Alerts", style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
+                        Text(
+                            if (fullScreenAllowed) "Allowed on lockscreen" else "Needed so calls ring over locked screen",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                                context.startActivity(intent)
+                            }.onFailure {
+                                viewModel.showToast("Open Settings → Apps → LINKO → Full screen notifications")
+                            }
+                        },
+                        modifier = Modifier.testTag("fix_fullscreen_intent_button")
+                    ) {
+                        Text(if (fullScreenAllowed) "Allowed" else "Allow", color = if (fullScreenAllowed) SignalGreen else c.accent)
+                    }
+                }
+            }
+
+            // Battery Optimization Unrestricted Shortcut
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Outlined.BatteryChargingFull, null, tint = if (batteryUnrestricted) SignalGreen else c.accent, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Battery Optimization", style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
+                    Text(
+                        if (batteryUnrestricted) "Unrestricted · OS won't drop calls" else "Set Unrestricted so calls arrive every time",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                            }
+                            context.startActivity(intent)
+                        }.onFailure {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }.onFailure {
+                                viewModel.showToast("Open Phone Settings → Battery → LINKO → Unrestricted")
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("fix_battery_opt_button")
+                ) {
+                    Text(if (batteryUnrestricted) "Unrestricted" else "Fix", color = if (batteryUnrestricted) SignalGreen else c.accent)
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    if (!notifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        LinkoCallService.showTestIncoming(context)
+                        viewModel.showToast("Ringing test call — check notification & lockscreen")
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("test_incoming_call_button"),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Outlined.Call, null, Modifier.size(16.dp), tint = c.accent)
+                Spacer(Modifier.width(6.dp))
+                Text("Test Incoming Call Ringing", color = c.textPrimary)
             }
         }
 

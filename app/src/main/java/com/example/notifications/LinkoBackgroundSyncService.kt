@@ -1,5 +1,6 @@
 package com.example.notifications
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -7,11 +8,14 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.calls.LinkoCallService
 import com.example.data.Conversation
 import com.example.data.IncomingCall
 import com.example.data.LinkoChatRepository
@@ -24,15 +28,19 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
  * 100% free, zero-server background alert listener powered directly by Firestore
  * real-time snapshots (no Firebase Blaze plan or Cloud Functions required).
- * Uses Android's official remoteMessaging foreground service type.
+ * Uses Android's official remoteMessaging foreground service type, self-heals
+ * after transient network errors, and launches full-screen ringing via
+ * [LinkoCallService] whenever an incoming voice/video call arrives.
  */
 class LinkoBackgroundSyncService : Service() {
 
@@ -40,15 +48,20 @@ class LinkoBackgroundSyncService : Service() {
     private var convListener: ListenerRegistration? = null
     private var callListener: ListenerRegistration? = null
     private var profileListener: ListenerRegistration? = null
+    private var reconnectJob: Job? = null
     private var activeUid: String? = null
     private var initialConvDone = false
     private var initialCallDone = false
     @Volatile private var blockedUids: Set<String> = emptySet()
+    @Volatile private var explicitlyStopped = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            explicitlyStopped = true
+            isRunning = false
+            reconnectJob?.cancel()
             stopListeners()
             try {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -58,8 +71,10 @@ class LinkoBackgroundSyncService : Service() {
             return START_NOT_STICKY
         }
 
+        explicitlyStopped = false
         val uid = Firebase.auth.currentUser?.uid
         if (uid.isNullOrBlank()) {
+            isRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -91,15 +106,28 @@ class LinkoBackgroundSyncService : Service() {
 
         try {
             ServiceCompat.startForeground(this, NOTIF_ID, ongoing, fgsType)
+            isRunning = true
         } catch (_: Exception) {
+            isRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
 
-        if (activeUid != uid || convListener == null) {
+        if (activeUid != uid || convListener == null || callListener == null) {
             startListeners(uid)
         }
         return START_STICKY
+    }
+
+    private fun scheduleReconnect(uid: String) {
+        if (explicitlyStopped) return
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = scope.launch {
+            delay(RECONNECT_DELAY_MS)
+            if (!explicitlyStopped && Firebase.auth.currentUser?.uid == uid) {
+                startListeners(uid)
+            }
+        }
     }
 
     private fun startListeners(uid: String) {
@@ -115,7 +143,11 @@ class LinkoBackgroundSyncService : Service() {
         val prefs = LinkoPreferences(ctx)
 
         profileListener = db.collection("users").document(uid)
-            .addSnapshotListener { snap, _ ->
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    scheduleReconnect(uid)
+                    return@addSnapshotListener
+                }
                 @Suppress("UNCHECKED_CAST")
                 val list = snap?.get("blockedUids") as? List<String>
                 blockedUids = list?.toSet() ?: emptySet()
@@ -124,7 +156,10 @@ class LinkoBackgroundSyncService : Service() {
         convListener = db.collection("conversations")
             .whereArrayContains("memberUids", uid)
             .addSnapshotListener { snap, err ->
-                if (err != null || snap == null) return@addSnapshotListener
+                if (err != null || snap == null) {
+                    scheduleReconnect(uid)
+                    return@addSnapshotListener
+                }
                 val convs = snap.toObjects(Conversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 val first = !initialConvDone
                 initialConvDone = true
@@ -172,40 +207,94 @@ class LinkoBackgroundSyncService : Service() {
         callListener = db.collection("incomingCalls")
             .whereArrayContains("memberUids", uid)
             .addSnapshotListener { snap, err ->
-                if (err != null || snap == null) return@addSnapshotListener
+                if (err != null || snap == null) {
+                    scheduleReconnect(uid)
+                    return@addSnapshotListener
+                }
                 val calls = snap.toObjects(IncomingCall::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                val nowMs = System.currentTimeMillis()
                 val first = !initialCallDone
                 initialCallDone = true
 
+                // Always stop ringing immediately if a call transitions out of ringing.
+                calls.filter { it.status in TERMINAL_CALL_STATUSES }.forEach { call ->
+                    if (call.id.isNotBlank()) {
+                        LinkoCallService.stopIfMatching(ctx, call.id)
+                    }
+                }
+
                 if (first) {
-                    calls.forEach { if (it.id.isNotBlank()) LinkoNotificationState.markAndCheckCallNotified(it.id) }
+                    // Seed stale/non-ringing calls, EXCEPT fresh incoming calls (<60s old)
+                    // so a service restart never drops a call that is actively ringing right now.
+                    val freshRinging = calls.filter { call ->
+                        call.id.isNotBlank() &&
+                            call.calleeUid == uid &&
+                            call.status == "ringing" &&
+                            call.callerUid !in blockedUids &&
+                            isFreshCall(call, nowMs)
+                    }
+                    val freshIds = freshRinging.map { it.id }.toSet()
+                    calls.forEach { call ->
+                        if (call.id.isNotBlank() && call.id !in freshIds) {
+                            LinkoNotificationState.markAndCheckCallNotified(call.id)
+                        }
+                    }
+                    if (freshRinging.isNotEmpty() && !LinkoNotificationState.isAppInForeground) {
+                        scope.launch {
+                            val pushOn = runCatching { prefs.pushNotificationsEnabled.first() }.getOrDefault(true)
+                            if (!pushOn) return@launch
+                            freshRinging.forEach { call ->
+                                if (LinkoNotificationState.markAndCheckCallNotified(call.id)) {
+                                    LinkoCallService.showIncoming(
+                                        context = ctx,
+                                        callId = call.id,
+                                        callerName = call.callerName,
+                                        isVideo = call.callType == "video",
+                                        conversationId = call.conversationId
+                                    )
+                                }
+                            }
+                        }
+                    }
                     return@addSnapshotListener
                 }
 
                 scope.launch {
                     val pushOn = runCatching { prefs.pushNotificationsEnabled.first() }.getOrDefault(true)
                     if (!pushOn) return@launch
-                    val hidePreviews = runCatching { prefs.hideNotificationPreviews.first() }.getOrDefault(false)
 
-                    calls.filter {
-                        it.calleeUid == uid &&
-                            it.status == "ringing" &&
-                            it.callerUid !in blockedUids &&
+                    calls.filter { call ->
+                        call.id.isNotBlank() &&
+                            call.calleeUid == uid &&
+                            call.status == "ringing" &&
+                            call.callerUid !in blockedUids &&
+                            isFreshCall(call, nowMs) &&
                             !LinkoNotificationState.isAppInForeground
                     }.forEach { call ->
                         if (LinkoNotificationState.markAndCheckCallNotified(call.id)) {
-                            LinkoNotificationHelper.showIncomingCallPushNotification(
+                            LinkoCallService.showIncoming(
                                 context = ctx,
                                 callId = call.id,
-                                conversationId = call.conversationId,
                                 callerName = call.callerName,
                                 isVideo = call.callType == "video",
-                                hidePreview = hidePreviews
+                                conversationId = call.conversationId
                             )
                         }
                     }
                 }
             }
+    }
+
+    private fun isFreshCall(call: IncomingCall, nowMs: Long): Boolean {
+        val createdMs = call.createdAt?.toDate()?.time ?: return true
+        return (nowMs - createdMs) in -10_000L..FRESH_CALL_WINDOW_MS
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (!explicitlyStopped && Firebase.auth.currentUser != null) {
+            scheduleRestartIfAllowed(applicationContext)
+        }
     }
 
     private fun stopListeners() {
@@ -219,6 +308,8 @@ class LinkoBackgroundSyncService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
+        reconnectJob?.cancel()
         stopListeners()
         scope.cancel()
         super.onDestroy()
@@ -228,6 +319,13 @@ class LinkoBackgroundSyncService : Service() {
         const val ACTION_START = "com.example.action.START_BG_SYNC"
         const val ACTION_STOP = "com.example.action.STOP_BG_SYNC"
         private const val NOTIF_ID = 4301
+        private const val RECONNECT_DELAY_MS = 5_000L
+        private const val FRESH_CALL_WINDOW_MS = 60_000L
+        private val TERMINAL_CALL_STATUSES = setOf("accepted", "declined", "missed", "ended")
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
 
         fun start(context: Context) {
             if (Firebase.auth.currentUser == null) return
@@ -246,11 +344,46 @@ class LinkoBackgroundSyncService : Service() {
         }
 
         fun stop(context: Context) {
+            isRunning = false
             try {
                 context.startService(
                     Intent(context, LinkoBackgroundSyncService::class.java).apply {
                         action = ACTION_STOP
                     }
+                )
+            } catch (_: Exception) {
+            }
+        }
+
+        fun scheduleRestartIfAllowed(context: Context) {
+            val pm = context.getSystemService(PowerManager::class.java)
+            val unrestricted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            if (!unrestricted) return
+            try {
+                val alarm = context.getSystemService(AlarmManager::class.java) ?: return
+                val restartIntent = Intent(context, LinkoBackgroundSyncService::class.java).apply {
+                    action = ACTION_START
+                }
+                val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    PendingIntent.getForegroundService(
+                        context,
+                        9002,
+                        restartIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                } else {
+                    PendingIntent.getService(
+                        context,
+                        9002,
+                        restartIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                }
+                alarm.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + 2_000L,
+                    pi
                 )
             } catch (_: Exception) {
             }

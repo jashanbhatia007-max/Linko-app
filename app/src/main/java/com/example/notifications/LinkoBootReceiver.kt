@@ -24,9 +24,14 @@ class LinkoBootReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val enabled = LinkoPreferences(context.applicationContext).pushNotificationsEnabled.first()
+                val ctx = context.applicationContext
+                val uid = Firebase.auth.currentUser?.uid
+                if (!uid.isNullOrBlank()) {
+                    com.example.schedule.LinkoScheduleAlarm.rescheduleAll(ctx, uid)
+                }
+                val enabled = LinkoPreferences(ctx).pushNotificationsEnabled.first()
                 if (enabled) {
-                    LinkoBackgroundSyncService.start(context.applicationContext)
+                    LinkoBackgroundSyncService.start(ctx)
                 }
             } catch (_: Exception) {
             } finally {
