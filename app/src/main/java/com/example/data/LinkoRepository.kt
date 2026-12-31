@@ -316,6 +316,32 @@ class LinkoRepository(
         }
     }
 
+    suspend fun updateCallerTune(tuneId: String): Result<Unit> {
+        val clean = tuneId.trim().take(64).ifBlank { "classic_ringback" }
+        return try {
+            val uid = requireUserId()
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "callerTuneId" to clean,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchUserCallerTuneId(targetUid: String): String {
+        if (targetUid.isBlank()) return "classic_ringback"
+        return runCatching {
+            val snap = db.collection("users").document(targetUid).get().await()
+            snap.getString("callerTuneId")?.takeIf { it.isNotBlank() } ?: "classic_ringback"
+        }.getOrDefault("classic_ringback")
+    }
+
     suspend fun renameHandle(current: UserProfile, rawNewHandle: String): Result<String> {
         val path = "handles/${rawNewHandle.trim().lowercase().removePrefix("@")}"
         return try {

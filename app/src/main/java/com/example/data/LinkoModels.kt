@@ -28,6 +28,7 @@ data class UserProfile(
     @ServerTimestamp val lastSeenAt: Timestamp? = null,
     val showLastSeen: Boolean = true,
     val blockedUids: List<String> = emptyList(),
+    val callerTuneId: String = "classic_ringback",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

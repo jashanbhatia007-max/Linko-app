@@ -250,7 +250,8 @@ class LinkoBackgroundSyncService : Service() {
                                         callId = call.id,
                                         callerName = call.callerName,
                                         isVideo = call.callType == "video",
-                                        conversationId = call.conversationId
+                                        conversationId = call.conversationId,
+                                        callerUid = call.callerUid
                                     )
                                 }
                             }
@@ -277,7 +278,8 @@ class LinkoBackgroundSyncService : Service() {
                                 callId = call.id,
                                 callerName = call.callerName,
                                 isVideo = call.callType == "video",
-                                conversationId = call.conversationId
+                                conversationId = call.conversationId,
+                                callerUid = call.callerUid
                             )
                         }
                     }

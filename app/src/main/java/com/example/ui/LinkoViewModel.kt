@@ -145,6 +145,27 @@ class LinkoViewModel(
     val contactNotes: StateFlow<Map<String, String>> = prefs.contactNotes
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
+    val selectedRingtoneId: StateFlow<String> = prefs.selectedRingtoneId
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "device_default")
+
+    val customRingtoneUri: StateFlow<String> = prefs.customRingtoneUri
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    val customRingtoneName: StateFlow<String> = prefs.customRingtoneName
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    val vibrationPresetId: StateFlow<String> = prefs.vibrationPresetId
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "standard")
+
+    val fadeInRingtone: StateFlow<Boolean> = prefs.fadeInRingtone
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val selectedCallerTuneId: StateFlow<String> = prefs.selectedCallerTuneId
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "classic_ringback")
+
+    val contactRingtones: StateFlow<Map<String, String>> = prefs.contactRingtones
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     private val drafts = mutableMapOf<String, String>()
 
     fun getDraft(convId: String): String = drafts[convId].orEmpty()
@@ -438,7 +459,8 @@ class LinkoViewModel(
                     callId = incoming.id,
                     callerName = incoming.callerName,
                     isVideo = incoming.callType == "video",
-                    conversationId = incoming.conversationId
+                    conversationId = incoming.conversationId,
+                    callerUid = incoming.callerUid
                 )
             }
         }
@@ -693,6 +715,64 @@ class LinkoViewModel(
             prefs.setHideNotificationPreviews(enabled)
             _snackbarMessage.value = if (enabled) "Message previews hidden" else "Message previews visible"
         }
+    }
+
+    fun setSelectedRingtone(id: String) {
+        viewModelScope.launch {
+            prefs.setSelectedRingtoneId(id)
+            val label = com.example.calls.LinkoToneCatalog.findRingtone(id).title
+            _snackbarMessage.value = "Ringtone set: $label"
+        }
+    }
+
+    fun setCustomRingtone(uri: String, displayName: String) {
+        viewModelScope.launch {
+            prefs.setCustomRingtone(uri, displayName)
+            _snackbarMessage.value = "Custom ringtone set: ${displayName.ifBlank { "Audio file" }}"
+        }
+    }
+
+    fun setVibrationPreset(id: String) {
+        viewModelScope.launch {
+            prefs.setVibrationPresetId(id)
+            val label = com.example.calls.LinkoToneCatalog.findVibration(id).label
+            _snackbarMessage.value = "Vibration: $label"
+        }
+    }
+
+    fun setFadeInRingtone(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setFadeInRingtone(enabled)
+        }
+    }
+
+    fun setCallerTune(tuneId: String) {
+        viewModelScope.launch {
+            prefs.setSelectedCallerTuneId(tuneId)
+            val label = com.example.calls.LinkoToneCatalog.findCallerTune(tuneId).title
+            val synced = coreRepo.updateCallerTune(tuneId).isSuccess
+            _snackbarMessage.value = if (synced) {
+                "Caller Tune active: $label"
+            } else {
+                "Caller Tune saved locally: $label"
+            }
+        }
+    }
+
+    fun setContactRingtone(peerUid: String, ringtoneId: String, peerName: String = "") {
+        viewModelScope.launch {
+            prefs.setContactRingtone(peerUid, ringtoneId)
+            _snackbarMessage.value = if (ringtoneId.isBlank()) {
+                "Using default ringtone${if (peerName.isNotBlank()) " for $peerName" else ""}"
+            } else {
+                val label = com.example.calls.LinkoToneCatalog.findRingtone(ringtoneId).title
+                "Ringtone for ${peerName.ifBlank { "contact" }}: $label"
+            }
+        }
+    }
+
+    suspend fun fetchPeerCallerTuneId(peerUid: String): String {
+        return coreRepo.fetchUserCallerTuneId(peerUid)
     }
 
     fun ensureBackgroundCallServiceRunning() {

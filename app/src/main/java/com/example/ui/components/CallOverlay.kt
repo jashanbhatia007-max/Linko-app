@@ -56,6 +56,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import android.media.AudioAttributes
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.ui.draw.alpha
+import com.example.calls.LinkoToneCatalog
+import com.example.calls.LinkoTonePlayer
 import com.example.calls.LinkoWebRtcManager
 import com.example.data.IncomingCall
 import com.example.ui.LinkoViewModel
@@ -94,6 +105,8 @@ fun CallOverlay(
     var localVideoTrack by remember { mutableStateOf<VideoTrack?>(null) }
     var remoteVideoTrack by remember { mutableStateOf<VideoTrack?>(null) }
     var webrtcReady by remember(call.id) { mutableStateOf(false) }
+    var playingCallerTuneId by remember(call.id) { mutableStateOf<String?>(null) }
+    val callerTunePlayer = remember(call.id) { LinkoTonePlayer() }
 
     var hasMicPermission by remember {
         mutableStateOf(
@@ -220,8 +233,30 @@ fun CallOverlay(
         }
     }
 
+    // Play the callee's chosen Caller Tune while waiting for them to answer.
+    LaunchedEffect(call.id, call.status, isOutgoing, speaker) {
+        if (isOutgoing && call.status == "ringing") {
+            val tuneId = playingCallerTuneId ?: viewModel.fetchPeerCallerTuneId(peerUid).also {
+                playingCallerTuneId = it
+            }
+            val usage = if (speaker) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION
+            callerTunePlayer.playCallerTuneAsync(
+                context = context.applicationContext,
+                tuneId = tuneId,
+                looping = true,
+                usage = usage,
+                volume = 0.78f
+            )
+        } else {
+            callerTunePlayer.stop()
+        }
+    }
+
     DisposableEffect(call.id) {
-        onDispose { webRtc.release() }
+        onDispose {
+            callerTunePlayer.stop()
+            webRtc.release()
+        }
     }
 
     val showingRemoteVideo = isVideo && remoteVideoTrack != null
@@ -372,6 +407,46 @@ fun CallOverlay(
                         style = MaterialTheme.typography.labelLarge,
                         color = if (call.status == "accepted") SignalGreen else Color.White.copy(alpha = 0.75f)
                     )
+                    if (isOutgoing && call.status == "ringing" && playingCallerTuneId != null) {
+                        val tune = LinkoToneCatalog.findCallerTune(playingCallerTuneId!!)
+                        val pulseTransition = rememberInfiniteTransition(label = "callerTunePulse")
+                        val pulseAlpha by pulseTransition.animateFloat(
+                            initialValue = 0.55f,
+                            targetValue = 1.0f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(750),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "callerTuneAlpha"
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Surface(
+                            color = Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.MusicNote,
+                                    contentDescription = "Caller Tune",
+                                    tint = LinkoRed,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .alpha(pulseAlpha)
+                                )
+                                Text(
+                                    text = "Caller Tune · ${tune.title}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White.copy(alpha = 0.90f)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

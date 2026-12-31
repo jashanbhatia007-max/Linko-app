@@ -66,6 +66,7 @@ service cloud.firestore {
         (!('lastSeenAt' in data) || isValidTimestamp(data.lastSeenAt)) &&
         (!('showLastSeen' in data) || data.showLastSeen is bool) &&
         (!('blockedUids' in data) || isBoundedStringList(data.blockedUids, 200)) &&
+        (!('callerTuneId' in data) || (data.callerTuneId is string && data.callerTuneId.size() <= 64)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -255,14 +256,14 @@ service cloud.firestore {
         isValidId(uid) &&
         incoming().uid == request.auth.uid &&
         incoming().keys().hasAll(['uid', 'handle', 'linkoId', 'displayName', 'avatarColor', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'defaultTtl', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['uid', 'handle', 'linkoId', 'displayName', 'bio', 'avatarColor', 'avatarBase64', 'contactUids', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'defaultTtl', 'fcmToken', 'isOnline', 'lastSeenAt', 'showLastSeen', 'blockedUids', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'handle', 'linkoId', 'displayName', 'bio', 'avatarColor', 'avatarBase64', 'contactUids', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'defaultTtl', 'fcmToken', 'isOnline', 'lastSeenAt', 'showLastSeen', 'blockedUids', 'callerTuneId', 'createdAt', 'updatedAt']) &&
         isValidUser(incoming());
       allow update: if isOwner(uid) &&
         isValidId(uid) &&
         isValidUser(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['handle', 'linkoId', 'displayName', 'bio', 'avatarColor', 'avatarBase64', 'contactUids', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'defaultTtl', 'fcmToken', 'isOnline', 'lastSeenAt', 'showLastSeen', 'blockedUids', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['handle', 'linkoId', 'displayName', 'bio', 'avatarColor', 'avatarBase64', 'contactUids', 'readReceiptsEnabled', 'typingIndicatorsEnabled', 'defaultTtl', 'fcmToken', 'isOnline', 'lastSeenAt', 'showLastSeen', 'blockedUids', 'callerTuneId', 'updatedAt']);
       allow delete: if isOwner(uid) && isValidId(uid);
     }
 

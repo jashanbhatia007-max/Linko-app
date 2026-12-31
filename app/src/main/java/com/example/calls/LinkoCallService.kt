@@ -26,9 +26,16 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.LinkoPreferences
 import com.example.notifications.LinkoNotificationHelper
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /**
  * Foreground Service powering LINKO incoming/active voice & video calls,
@@ -38,6 +45,8 @@ import com.google.firebase.firestore.ListenerRegistration
 class LinkoCallService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tonePlayer = LinkoTonePlayer()
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
@@ -45,6 +54,7 @@ class LinkoCallService : Service() {
     private var callStatusListener: ListenerRegistration? = null
     private var timeoutRunnable: Runnable? = null
     private var activeCallId: String? = null
+    private var ringingGeneration: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -55,6 +65,7 @@ class LinkoCallService : Service() {
                 val isTest = intent.action == ACTION_TEST_INCOMING
                 val callId = if (isTest) TEST_CALL_ID else intent.getStringExtra(EXTRA_CALL_ID).orEmpty()
                 val convId = intent.getStringExtra(EXTRA_CONV_ID).orEmpty()
+                val callerUid = intent.getStringExtra(EXTRA_CALLER_UID).orEmpty()
                 val callerName = intent.getStringExtra(EXTRA_CALL_NAME).orEmpty().ifBlank {
                     if (isTest) "Test Caller" else "LINKO Contact"
                 }
@@ -101,7 +112,7 @@ class LinkoCallService : Service() {
                 }
 
                 acquireWakeLocks(timeoutMs + 5_000L)
-                startRinging()
+                startRinging(callerUid)
                 scheduleAutoTimeout(timeoutMs)
 
                 if (!isTest && callId.isNotBlank()) {
@@ -172,6 +183,7 @@ class LinkoCallService : Service() {
 
     override fun onDestroy() {
         stopRingingAndListeners()
+        serviceScope.cancel()
         super.onDestroy()
     }
 
@@ -262,24 +274,51 @@ class LinkoCallService : Service() {
         screenWakeLock = null
     }
 
-    private fun startRinging() {
+    private fun startRinging(callerUid: String = "") {
         stopRinging()
-        try {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            ringtone = RingtoneManager.getRingtone(this, uri)?.apply {
-                audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    isLooping = true
+        val gen = ++ringingGeneration
+        val ctx = applicationContext
+        serviceScope.launch {
+            val prefs = LinkoPreferences(ctx)
+            val contactMap = runCatching { prefs.contactRingtones.first() }.getOrDefault(emptyMap())
+            val globalId = runCatching { prefs.selectedRingtoneId.first() }.getOrDefault(LinkoToneCatalog.RINGTONE_DEVICE_DEFAULT)
+            val customUri = runCatching { prefs.customRingtoneUri.first() }.getOrDefault("")
+            val fadeIn = runCatching { prefs.fadeInRingtone.first() }.getOrDefault(false)
+            val vibId = runCatching { prefs.vibrationPresetId.first() }.getOrDefault("standard")
+            val effectiveRingtoneId = callerUid.takeIf { it.isNotBlank() }?.let { contactMap[it] }
+                ?.takeIf { it.isNotBlank() } ?: globalId
+
+            if (gen != ringingGeneration) return@launch
+
+            if (effectiveRingtoneId != LinkoToneCatalog.RINGTONE_DEVICE_DEFAULT &&
+                effectiveRingtoneId != LinkoToneCatalog.RINGTONE_CUSTOM &&
+                effectiveRingtoneId != LinkoToneCatalog.RINGTONE_SILENT
+            ) {
+                runCatching {
+                    LinkoToneSynthesizer.ensureToneFile(ctx, effectiveRingtoneId, isCallerTune = false)
                 }
-                play()
             }
-        } catch (_: Exception) {
+
+            if (gen != ringingGeneration) return@launch
+
+            mainHandler.post {
+                if (gen != ringingGeneration) return@post
+                tonePlayer.playRingtone(
+                    context = ctx,
+                    ringtoneId = effectiveRingtoneId,
+                    customUriString = customUri,
+                    fadeIn = fadeIn,
+                    looping = true,
+                    usage = AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+                )
+                startVibration(vibId)
+            }
         }
+    }
+
+    private fun startVibration(vibrationPresetId: String) {
+        val preset = LinkoToneCatalog.findVibration(vibrationPresetId)
+        if (preset.pattern.isEmpty()) return
         try {
             vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 getSystemService(VibratorManager::class.java)?.defaultVibrator
@@ -287,23 +326,27 @@ class LinkoCallService : Service() {
                 @Suppress("DEPRECATION")
                 getSystemService(Vibrator::class.java)
             }
-            val pattern = longArrayOf(0, 800, 700, 800, 1200)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vibrator?.vibrate(
-                    VibrationEffect.createWaveform(pattern, 0),
+                    VibrationEffect.createWaveform(preset.pattern, 0),
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                         .build()
                 )
             } else {
                 @Suppress("DEPRECATION")
-                vibrator?.vibrate(pattern, 0)
+                vibrator?.vibrate(preset.pattern, 0)
             }
         } catch (_: Exception) {
         }
     }
 
     private fun stopRinging() {
+        ringingGeneration++
+        try {
+            tonePlayer.stop()
+        } catch (_: Exception) {
+        }
         try {
             ringtone?.stop()
         } catch (_: Exception) {
@@ -440,6 +483,7 @@ class LinkoCallService : Service() {
         const val EXTRA_IS_VIDEO = "extra_is_video"
         const val EXTRA_AUTO_ANSWER = "extra_auto_answer"
         const val EXTRA_CONV_ID = "extra_conv_id"
+        const val EXTRA_CALLER_UID = "extra_caller_uid"
         const val TEST_CALL_ID = "test_incoming_call"
 
         private const val RING_TIMEOUT_MS = 45_000L
@@ -482,7 +526,8 @@ class LinkoCallService : Service() {
             callId: String,
             callerName: String,
             isVideo: Boolean,
-            conversationId: String = ""
+            conversationId: String = "",
+            callerUid: String = ""
         ) {
             if (callId.isNotBlank() && currentRingingCallId == callId) return
             val intent = Intent(context, LinkoCallService::class.java).apply {
@@ -491,6 +536,7 @@ class LinkoCallService : Service() {
                 putExtra(EXTRA_CALL_NAME, callerName)
                 putExtra(EXTRA_IS_VIDEO, isVideo)
                 putExtra(EXTRA_CONV_ID, conversationId)
+                if (callerUid.isNotBlank()) putExtra(EXTRA_CALLER_UID, callerUid)
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

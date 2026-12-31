@@ -26,6 +26,13 @@ class LinkoPreferences(private val context: Context) {
     private val keyOpenedViewOnce = stringPreferencesKey("opened_view_once_ids")
     private val keyNicknamesJson = stringPreferencesKey("contact_nicknames_json")
     private val keyNotesJson = stringPreferencesKey("contact_notes_json")
+    private val keyRingtoneId = stringPreferencesKey("selected_ringtone_id")
+    private val keyCustomRingtoneUri = stringPreferencesKey("custom_ringtone_uri")
+    private val keyCustomRingtoneName = stringPreferencesKey("custom_ringtone_name")
+    private val keyVibrationPreset = stringPreferencesKey("vibration_preset_id")
+    private val keyFadeInRingtone = booleanPreferencesKey("fade_in_ringtone")
+    private val keyCallerTuneId = stringPreferencesKey("selected_caller_tune_id")
+    private val keyContactRingtonesJson = stringPreferencesKey("contact_ringtones_json")
 
     val darkTheme: Flow<Boolean> = context.linkoDataStore.data.map { prefs ->
         prefs[keyDarkTheme] ?: true
@@ -77,6 +84,34 @@ class LinkoPreferences(private val context: Context) {
 
     val contactNotes: Flow<Map<String, String>> = context.linkoDataStore.data.map { prefs ->
         decodeStringMap(prefs[keyNotesJson])
+    }
+
+    val selectedRingtoneId: Flow<String> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyRingtoneId] ?: "device_default"
+    }
+
+    val customRingtoneUri: Flow<String> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyCustomRingtoneUri] ?: ""
+    }
+
+    val customRingtoneName: Flow<String> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyCustomRingtoneName] ?: ""
+    }
+
+    val vibrationPresetId: Flow<String> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyVibrationPreset] ?: "standard"
+    }
+
+    val fadeInRingtone: Flow<Boolean> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyFadeInRingtone] ?: false
+    }
+
+    val selectedCallerTuneId: Flow<String> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyCallerTuneId] ?: "classic_ringback"
+    }
+
+    val contactRingtones: Flow<Map<String, String>> = context.linkoDataStore.data.map { prefs ->
+        decodeStringMap(prefs[keyContactRingtonesJson])
     }
 
     suspend fun setDarkTheme(enabled: Boolean) {
@@ -144,6 +179,40 @@ class LinkoPreferences(private val context: Context) {
             val clean = note.trim().take(300)
             if (clean.isBlank()) map.remove(peerUid) else map[peerUid] = clean
             prefs[keyNotesJson] = encodeStringMap(map)
+        }
+    }
+
+    suspend fun setSelectedRingtoneId(id: String) {
+        context.linkoDataStore.edit { it[keyRingtoneId] = id.ifBlank { "device_default" } }
+    }
+
+    suspend fun setCustomRingtone(uri: String, displayName: String) {
+        context.linkoDataStore.edit {
+            it[keyCustomRingtoneUri] = uri
+            it[keyCustomRingtoneName] = displayName.trim().take(80)
+            if (uri.isNotBlank()) it[keyRingtoneId] = "custom_audio"
+        }
+    }
+
+    suspend fun setVibrationPresetId(id: String) {
+        context.linkoDataStore.edit { it[keyVibrationPreset] = id.ifBlank { "standard" } }
+    }
+
+    suspend fun setFadeInRingtone(enabled: Boolean) {
+        context.linkoDataStore.edit { it[keyFadeInRingtone] = enabled }
+    }
+
+    suspend fun setSelectedCallerTuneId(id: String) {
+        context.linkoDataStore.edit { it[keyCallerTuneId] = id.ifBlank { "classic_ringback" } }
+    }
+
+    suspend fun setContactRingtone(peerUid: String, ringtoneId: String) {
+        if (peerUid.isBlank()) return
+        context.linkoDataStore.edit { prefs ->
+            val map = decodeStringMap(prefs[keyContactRingtonesJson]).toMutableMap()
+            val clean = ringtoneId.trim()
+            if (clean.isBlank()) map.remove(peerUid) else map[peerUid] = clean
+            prefs[keyContactRingtonesJson] = encodeStringMap(map)
         }
     }
 

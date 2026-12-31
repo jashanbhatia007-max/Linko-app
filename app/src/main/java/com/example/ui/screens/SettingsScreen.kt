@@ -47,7 +47,9 @@ import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.ScreenshotMonitor
@@ -86,6 +88,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.calls.LinkoCallService
+import com.example.calls.LinkoToneCatalog
 import com.example.crypto.LinkoCrypto
 import com.example.data.MediaUtils
 import com.example.notifications.LinkoBackgroundSyncService
@@ -96,6 +99,7 @@ import com.example.ui.components.LINKO_WALLPAPERS
 import com.example.ui.components.LinkoAvatar
 import com.example.ui.components.LinkoCard
 import com.example.ui.components.LinkoEyebrow
+import com.example.ui.components.RingtoneCallerTuneDialog
 import com.example.ui.components.SetPinDialog
 import com.example.ui.components.StarredMessagesDialog
 import com.example.ui.components.WallpaperPickerDialog
@@ -132,6 +136,8 @@ fun SettingsScreen(
     var showCallHistory by remember { mutableStateOf(false) }
     var showStarred by remember { mutableStateOf(false) }
     var showWallpaperPicker by remember { mutableStateOf(false) }
+    var showTonesDialog by remember { mutableStateOf(false) }
+    var tonesInitialTab by remember { mutableStateOf(0) }
     var cacheBytes by remember { mutableStateOf(MediaUtils.getCacheSizeBytes(context)) }
     var generatedBackupKey by remember { mutableStateOf<String?>(null) }
 
@@ -609,6 +615,76 @@ fun SettingsScreen(
             }
         }
 
+        // Caller Tune & Ringtone Studio Card
+        val selectedRingtoneId by viewModel.selectedRingtoneId.collectAsState()
+        val customRingtoneName by viewModel.customRingtoneName.collectAsState()
+        val selectedCallerTuneId by viewModel.selectedCallerTuneId.collectAsState()
+        val activeRingtoneLabel = if (selectedRingtoneId == LinkoToneCatalog.RINGTONE_CUSTOM && customRingtoneName.isNotBlank()) {
+            customRingtoneName
+        } else {
+            LinkoToneCatalog.findRingtone(selectedRingtoneId).title
+        }
+        val activeCallerTune = LinkoToneCatalog.findCallerTune(selectedCallerTuneId)
+        LinkoCard(contentPadding = PaddingValues(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Outlined.MusicNote, null, tint = c.accent)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Caller Tune & Ringtone", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                    Text(
+                        "Personalize what you and your callers hear",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            DotMatrixDivider()
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        tonesInitialTab = 0
+                        showTonesDialog = true
+                    }
+                    .padding(vertical = 4.dp)
+                    .testTag("settings_ringtone_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Outlined.NotificationsActive, null, tint = c.textSecondary, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Incoming Ringtone", style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
+                    Text(activeRingtoneLabel, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                }
+                Text("Change", style = MaterialTheme.typography.labelMedium, color = c.accent)
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        tonesInitialTab = 1
+                        showTonesDialog = true
+                    }
+                    .padding(vertical = 4.dp)
+                    .testTag("settings_caller_tune_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Outlined.MusicNote, null, tint = SignalGreen, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("My Caller Tune", style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
+                    Text("${activeCallerTune.title} · ${activeCallerTune.mood}", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                }
+                Text("Change", style = MaterialTheme.typography.labelMedium, color = c.accent)
+            }
+        }
+
         // App Updates
         val availableUpdate by viewModel.availableUpdate.collectAsState()
         val checkingUpdate by viewModel.checkingUpdate.collectAsState()
@@ -952,6 +1028,14 @@ fun SettingsScreen(
             selectedId = chatWallpaper,
             onSelect = { viewModel.setChatWallpaper(it) },
             onDismiss = { showWallpaperPicker = false }
+        )
+    }
+
+    if (showTonesDialog) {
+        RingtoneCallerTuneDialog(
+            viewModel = viewModel,
+            initialTab = tonesInitialTab,
+            onDismiss = { showTonesDialog = false }
         )
     }
 }

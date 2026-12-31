@@ -78,6 +78,7 @@ import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PermMedia
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -212,6 +213,7 @@ fun ChatDetailScreen(
     var showReportDialog by remember { mutableStateOf(false) }
     var showWallpaperPicker by remember { mutableStateOf(false) }
     var showContactNote by remember { mutableStateOf(false) }
+    var showContactRingtone by remember { mutableStateOf(false) }
     var showFunTools by remember { mutableStateOf(false) }
     var showScheduleMsgDialog by remember { mutableStateOf(false) }
     var showPickEventDialog by remember { mutableStateOf(false) }
@@ -581,6 +583,11 @@ fun ChatDetailScreen(
                                     text = { Text("Nickname & note") },
                                     leadingIcon = { Icon(Icons.Outlined.EditNote, null) },
                                     onClick = { showContactNote = true; showMenu = false }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Custom ringtone") },
+                                    leadingIcon = { Icon(Icons.Outlined.NotificationsActive, null) },
+                                    onClick = { showContactRingtone = true; showMenu = false }
                                 )
                                 DropdownMenuItem(
                                     text = { Text(if (isBlocked) "Unblock user" else "Block user") },
@@ -1949,6 +1956,23 @@ fun ChatDetailScreen(
                 viewModel.showToast("Saved locally on this phone")
             },
             onDismiss = { showContactNote = false }
+        )
+    }
+
+    if (showContactRingtone && conv.type == "direct") {
+        val peerUid = conv.peerUid(myUid)
+        val contactRingtones by viewModel.contactRingtones.collectAsState()
+        val customRingtoneName by viewModel.customRingtoneName.collectAsState()
+        val customRingtoneUri by viewModel.customRingtoneUri.collectAsState()
+        com.example.ui.components.ContactRingtoneDialog(
+            peerName = conv.displayTitle(myUid),
+            currentRingtoneId = contactRingtones[peerUid].orEmpty(),
+            customRingtoneName = customRingtoneName,
+            customRingtoneUri = customRingtoneUri,
+            onSelect = { ringtoneId ->
+                viewModel.setContactRingtone(peerUid, ringtoneId, conv.displayTitle(myUid))
+            },
+            onDismiss = { showContactRingtone = false }
         )
     }
 
