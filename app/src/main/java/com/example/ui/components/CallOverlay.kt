@@ -105,7 +105,7 @@ fun CallOverlay(
     var localVideoTrack by remember { mutableStateOf<VideoTrack?>(null) }
     var remoteVideoTrack by remember { mutableStateOf<VideoTrack?>(null) }
     var webrtcReady by remember(call.id) { mutableStateOf(false) }
-    var playingCallerTuneId by remember(call.id) { mutableStateOf<String?>(null) }
+    var playingPeerTune by remember(call.id) { mutableStateOf<com.example.data.PeerCallerTune?>(null) }
     val callerTunePlayer = remember(call.id) { LinkoTonePlayer() }
 
     var hasMicPermission by remember {
@@ -233,20 +233,31 @@ fun CallOverlay(
         }
     }
 
-    // Play the callee's chosen Caller Tune while waiting for them to answer.
+    // Play the callee's chosen Caller Tune (custom trimmed clip OR built-in) while waiting for them to answer.
     LaunchedEffect(call.id, call.status, isOutgoing, speaker) {
         if (isOutgoing && call.status == "ringing") {
-            val tuneId = playingCallerTuneId ?: viewModel.fetchPeerCallerTuneId(peerUid).also {
-                playingCallerTuneId = it
+            val peerTune = playingPeerTune ?: viewModel.fetchPeerCallerTune(peerUid).also {
+                playingPeerTune = it
             }
             val usage = if (speaker) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION
-            callerTunePlayer.playCallerTuneAsync(
-                context = context.applicationContext,
-                tuneId = tuneId,
-                looping = true,
-                usage = usage,
-                volume = 0.78f
-            )
+            val clipFile = peerTune.localClipFile
+            if (clipFile != null && clipFile.exists()) {
+                callerTunePlayer.playCustomFile(
+                    context = context.applicationContext,
+                    file = clipFile,
+                    looping = true,
+                    usage = usage,
+                    volume = 0.85f
+                )
+            } else {
+                callerTunePlayer.playCallerTuneAsync(
+                    context = context.applicationContext,
+                    tuneId = peerTune.tuneId,
+                    looping = true,
+                    usage = usage,
+                    volume = 0.78f
+                )
+            }
         } else {
             callerTunePlayer.stop()
         }
@@ -407,8 +418,8 @@ fun CallOverlay(
                         style = MaterialTheme.typography.labelLarge,
                         color = if (call.status == "accepted") SignalGreen else Color.White.copy(alpha = 0.75f)
                     )
-                    if (isOutgoing && call.status == "ringing" && playingCallerTuneId != null) {
-                        val tune = LinkoToneCatalog.findCallerTune(playingCallerTuneId!!)
+                    if (isOutgoing && call.status == "ringing" && playingPeerTune != null) {
+                        val tuneLabel = playingPeerTune!!.title
                         val pulseTransition = rememberInfiniteTransition(label = "callerTunePulse")
                         val pulseAlpha by pulseTransition.animateFloat(
                             initialValue = 0.55f,
@@ -440,7 +451,7 @@ fun CallOverlay(
                                         .alpha(pulseAlpha)
                                 )
                                 Text(
-                                    text = "Caller Tune · ${tune.title}",
+                                    text = "Caller Tune · $tuneLabel",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = Color.White.copy(alpha = 0.90f)
                                 )

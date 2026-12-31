@@ -20,6 +20,7 @@ class LinkoTonePlayer {
     private var mediaPlayer: MediaPlayer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var fadeRunnable: Runnable? = null
+    private var segmentLoopRunnable: Runnable? = null
 
     fun playRingtone(
         context: Context,
@@ -86,6 +87,69 @@ class LinkoTonePlayer {
             .build()
 
         playUri(context, Uri.fromFile(file), attrs, looping, fadeIn = false, targetVolume = volume)
+    }
+
+    fun playCustomFile(
+        context: Context,
+        file: java.io.File,
+        looping: Boolean = true,
+        usage: Int = AudioAttributes.USAGE_MEDIA,
+        volume: Float = 0.85f
+    ) {
+        stop()
+        if (!file.exists() || file.length() < 256L) return
+        val attrs = AudioAttributes.Builder()
+            .setUsage(usage)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        playUri(context, Uri.fromFile(file), attrs, looping, fadeIn = false, targetVolume = volume)
+    }
+
+    fun playSegmentPreview(
+        context: Context,
+        uri: Uri,
+        startMs: Long,
+        endMs: Long,
+        onProgressMs: (Long) -> Unit = {}
+    ) {
+        stop()
+        val safeStart = startMs.coerceAtLeast(0L).toInt()
+        val safeEnd = endMs.coerceAtLeast(startMs + 1_000L).toInt()
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        try {
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(attrs)
+                setDataSource(context, uri)
+                prepare()
+                seekTo(safeStart)
+                setVolume(0.95f, 0.95f)
+                start()
+            }
+            mediaPlayer = mp
+            val tick = object : Runnable {
+                override fun run() {
+                    if (mediaPlayer !== mp) return
+                    val pos = runCatching { mp.currentPosition }.getOrDefault(safeStart)
+                    if (pos >= safeEnd || !runCatching { mp.isPlaying }.getOrDefault(false)) {
+                        runCatching {
+                            mp.seekTo(safeStart)
+                            if (!mp.isPlaying) mp.start()
+                        }
+                        onProgressMs(safeStart.toLong())
+                    } else {
+                        onProgressMs(pos.toLong())
+                    }
+                    mainHandler.postDelayed(this, 80L)
+                }
+            }
+            segmentLoopRunnable = tick
+            mainHandler.postDelayed(tick, 80L)
+        } catch (_: Exception) {
+            stop()
+        }
     }
 
     suspend fun playRingtoneAsync(
@@ -173,6 +237,8 @@ class LinkoTonePlayer {
     private fun cancelFade() {
         fadeRunnable?.let { mainHandler.removeCallbacks(it) }
         fadeRunnable = null
+        segmentLoopRunnable?.let { mainHandler.removeCallbacks(it) }
+        segmentLoopRunnable = null
     }
 
     fun stop() {

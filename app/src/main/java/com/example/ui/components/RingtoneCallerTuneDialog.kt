@@ -40,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -88,6 +89,7 @@ import com.example.calls.LinkoTonePlayer
 import com.example.ui.LinkoViewModel
 import com.example.ui.theme.LinkoThemeTokens
 import com.example.ui.theme.SignalGreen
+import java.io.File
 import kotlinx.coroutines.launch
 
 @Composable
@@ -106,9 +108,14 @@ fun RingtoneCallerTuneDialog(
     val vibrationPresetId by viewModel.vibrationPresetId.collectAsState()
     val fadeInRingtone by viewModel.fadeInRingtone.collectAsState()
     val selectedCallerTuneId by viewModel.selectedCallerTuneId.collectAsState()
+    val customCallerTunePath by viewModel.customCallerTunePath.collectAsState()
+    val customCallerTuneName by viewModel.customCallerTuneName.collectAsState()
 
     var activeTab by remember { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var playingPreviewKey by remember { mutableStateOf<String?>(null) }
+    var pendingTrimUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingTrimTitle by remember { mutableStateOf("") }
+    var pendingTrimTarget by remember { mutableStateOf(ClipTarget.BOTH) }
 
     val audioPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -120,19 +127,10 @@ fun RingtoneCallerTuneDialog(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            val displayName = resolveAudioFileName(context, uri)
-            viewModel.setCustomRingtone(uri.toString(), displayName)
-            playingPreviewKey = "rt_${LinkoToneCatalog.RINGTONE_CUSTOM}"
-            scope.launch {
-                LinkoTonePlayer.previewInstance.playRingtoneAsync(
-                    context = context.applicationContext,
-                    ringtoneId = LinkoToneCatalog.RINGTONE_CUSTOM,
-                    customUriString = uri.toString(),
-                    fadeIn = false,
-                    looping = true,
-                    usage = AudioAttributes.USAGE_MEDIA
-                )
-            }
+            LinkoTonePlayer.previewInstance.stop()
+            playingPreviewKey = null
+            pendingTrimTitle = resolveAudioFileName(context, uri)
+            pendingTrimUri = uri
         }
     }
 
@@ -237,19 +235,22 @@ fun RingtoneCallerTuneDialog(
                             color = c.textSecondary
                         )
 
-                        // Pick local audio file button (zero-permission SAF)
+                        // Pick local audio file button (zero-permission SAF) -> opens segment cutter
                         OutlinedButton(
-                            onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                            onClick = {
+                                pendingTrimTarget = ClipTarget.RINGTONE
+                                audioPicker.launch(arrayOf("audio/*"))
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("pick_custom_ringtone_button"),
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, c.border)
                         ) {
-                            Icon(Icons.Outlined.AudioFile, null, Modifier.size(18.dp), tint = c.accent)
+                            Icon(Icons.Outlined.ContentCut, null, Modifier.size(18.dp), tint = c.accent)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = if (customRingtoneName.isNotBlank()) "Change Audio ($customRingtoneName)" else "Pick Custom Audio (.mp3 / .m4a / .wav)",
+                                text = if (customRingtoneName.isNotBlank()) "Cut / Change Song ($customRingtoneName)" else "Cut & Pick Custom Song (.mp3 / .m4a / .wav)",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 color = c.textPrimary
@@ -294,6 +295,7 @@ fun RingtoneCallerTuneDialog(
                                 },
                                 onSelect = {
                                     if (option.id == LinkoToneCatalog.RINGTONE_CUSTOM && customRingtoneUri.isBlank()) {
+                                        pendingTrimTarget = ClipTarget.RINGTONE
                                         audioPicker.launch(arrayOf("audio/*"))
                                     } else {
                                         viewModel.setSelectedRingtone(option.id)
@@ -361,10 +363,21 @@ fun RingtoneCallerTuneDialog(
                         }
                     } else {
                         // Caller Tune Tab
+                        val hasCustomClip = customCallerTunePath.isNotBlank() && File(customCallerTunePath).exists()
+                        val isCustomActive = selectedCallerTuneId == LinkoToneCatalog.CALLER_TUNE_CUSTOM && hasCustomClip
                         val activeTune = LinkoToneCatalog.findCallerTune(selectedCallerTuneId)
-                        val activeAccent = runCatching { Color(android.graphics.Color.parseColor(activeTune.accentHex)) }
-                            .getOrDefault(c.accent)
-                        val heroPreviewKey = "ct_${activeTune.id}"
+                        val activeTitle = if (isCustomActive) {
+                            customCallerTuneName.ifBlank { "Custom Caller Tune" }
+                        } else {
+                            activeTune.title
+                        }
+                        val activeAccent = if (isCustomActive) {
+                            c.accent
+                        } else {
+                            runCatching { Color(android.graphics.Color.parseColor(activeTune.accentHex)) }
+                                .getOrDefault(c.accent)
+                        }
+                        val heroPreviewKey = if (isCustomActive) "ct_custom_hero" else "ct_${activeTune.id}"
                         val isHeroPlaying = playingPreviewKey == heroPreviewKey
                         val pulseTransition = rememberInfiniteTransition(label = "ctHeroPulse")
                         val pulseAlpha by pulseTransition.animateFloat(
@@ -404,9 +417,24 @@ fun RingtoneCallerTuneDialog(
                                     )
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("ACTIVE CALLER TUNE", style = MaterialTheme.typography.labelSmall, color = activeAccent, fontWeight = FontWeight.Bold)
-                                    Text(activeTune.title, style = MaterialTheme.typography.titleMedium, color = c.textPrimary)
-                                    Text("Callers hear this while waiting for you", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                                    Text(
+                                        if (isCustomActive) "ACTIVE CUSTOM SONG" else "ACTIVE CALLER TUNE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = activeAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        activeTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = c.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "Callers hear this while waiting for you",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c.textSecondary
+                                    )
                                 }
                                 IconButton(
                                     onClick = {
@@ -415,12 +443,21 @@ fun RingtoneCallerTuneDialog(
                                             playingPreviewKey = null
                                         } else {
                                             playingPreviewKey = heroPreviewKey
-                                            scope.launch {
-                                                LinkoTonePlayer.previewInstance.playCallerTuneAsync(
+                                            if (isCustomActive) {
+                                                LinkoTonePlayer.previewInstance.playCustomFile(
                                                     context = context.applicationContext,
-                                                    tuneId = activeTune.id,
-                                                    looping = true
+                                                    file = File(customCallerTunePath),
+                                                    looping = true,
+                                                    usage = AudioAttributes.USAGE_MEDIA
                                                 )
+                                            } else {
+                                                scope.launch {
+                                                    LinkoTonePlayer.previewInstance.playCallerTuneAsync(
+                                                        context = context.applicationContext,
+                                                        tuneId = activeTune.id,
+                                                        looping = true
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -434,7 +471,60 @@ fun RingtoneCallerTuneDialog(
                             }
                         }
 
+                        // Cut & Upload custom song clip button (syncs via Firestore /callerTunes/{uid})
+                        OutlinedButton(
+                            onClick = {
+                                pendingTrimTarget = ClipTarget.CALLER_TUNE
+                                audioPicker.launch(arrayOf("audio/*"))
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pick_custom_caller_tune_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, c.border)
+                        ) {
+                            Icon(Icons.Outlined.ContentCut, null, Modifier.size(18.dp), tint = c.accent)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (hasCustomClip) "Cut New Custom Song Clip" else "Cut & Upload Custom Song Caller Tune",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = c.textPrimary
+                            )
+                        }
+
                         Spacer(Modifier.height(2.dp))
+                        if (hasCustomClip) {
+                            val customPreviewKey = "ct_${LinkoToneCatalog.CALLER_TUNE_CUSTOM}"
+                            val isCustomPlaying = playingPreviewKey == customPreviewKey
+                            ToneSelectionRow(
+                                title = customCallerTuneName.ifBlank { "Custom Song Clip" },
+                                subtitle = "Synced custom song clip",
+                                badge = "Custom",
+                                accentColor = c.accent,
+                                selected = selectedCallerTuneId == LinkoToneCatalog.CALLER_TUNE_CUSTOM,
+                                isPlaying = isCustomPlaying,
+                                canPreview = true,
+                                onPlayToggle = {
+                                    if (isCustomPlaying) {
+                                        LinkoTonePlayer.previewInstance.stop()
+                                        playingPreviewKey = null
+                                    } else {
+                                        playingPreviewKey = customPreviewKey
+                                        LinkoTonePlayer.previewInstance.playCustomFile(
+                                            context = context.applicationContext,
+                                            file = File(customCallerTunePath),
+                                            looping = true,
+                                            usage = AudioAttributes.USAGE_MEDIA
+                                        )
+                                    }
+                                },
+                                onSelect = {
+                                    viewModel.setCallerTune(LinkoToneCatalog.CALLER_TUNE_CUSTOM)
+                                }
+                            )
+                        }
+
                         LinkoToneCatalog.callerTunes.forEach { tune ->
                             val previewKey = "ct_${tune.id}"
                             val isSelected = selectedCallerTuneId == tune.id
@@ -472,6 +562,18 @@ fun RingtoneCallerTuneDialog(
                 }
             }
         }
+    }
+
+    pendingTrimUri?.let { trimUri ->
+        AudioClipTrimmerDialog(
+            sourceUri = trimUri,
+            songTitle = pendingTrimTitle,
+            initialTarget = pendingTrimTarget,
+            onApply = { startMs, endMs, target ->
+                viewModel.applyCustomSongClip(trimUri, pendingTrimTitle, startMs, endMs, target)
+            },
+            onDismiss = { pendingTrimUri = null }
+        )
     }
 }
 

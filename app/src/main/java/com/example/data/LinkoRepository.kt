@@ -342,6 +342,66 @@ class LinkoRepository(
         }.getOrDefault("classic_ringback")
     }
 
+    suspend fun uploadCustomCallerTune(
+        title: String,
+        audioBase64: String,
+        mimeType: String,
+        durationMs: Long
+    ): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = title.trim().take(80).ifBlank { "Custom Caller Tune" }
+            val safeDur = durationMs.coerceIn(1_000L, 35_000L)
+            val payload = mapOf(
+                "uid" to uid,
+                "title" to cleanTitle,
+                "audioBase64" to audioBase64,
+                "mimeType" to mimeType.take(40).ifBlank { "audio/mp4" },
+                "durationMs" to safeDur,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("callerTunes").document(uid).set(payload).await()
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "callerTuneId" to com.example.calls.LinkoToneCatalog.CALLER_TUNE_CUSTOM,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchPeerCallerTune(context: Context, targetUid: String): PeerCallerTune {
+        if (targetUid.isBlank()) return PeerCallerTune("classic_ringback", "Classic Ringback", null)
+        val tuneId = fetchUserCallerTuneId(targetUid)
+        if (tuneId != com.example.calls.LinkoToneCatalog.CALLER_TUNE_CUSTOM) {
+            val preset = com.example.calls.LinkoToneCatalog.findCallerTune(tuneId)
+            return PeerCallerTune(preset.id, preset.title, null)
+        }
+        return runCatching {
+            val snap = db.collection("callerTunes").document(targetUid).get().await()
+            if (!snap.exists()) return PeerCallerTune("classic_ringback", "Classic Ringback", null)
+            val title = snap.getString("title")?.takeIf { it.isNotBlank() } ?: "Custom Caller Tune"
+            val b64 = snap.getString("audioBase64").orEmpty()
+            val versionTag = (snap.getTimestamp("updatedAt")?.seconds ?: b64.hashCode().toLong()).toString()
+            val cachedFile = com.example.calls.LinkoAudioClipper.saveCachedPeerCallerTune(
+                context = context,
+                peerUid = targetUid,
+                versionTag = versionTag,
+                base64 = b64
+            )
+            if (cachedFile != null) {
+                PeerCallerTune(com.example.calls.LinkoToneCatalog.CALLER_TUNE_CUSTOM, title, cachedFile)
+            } else {
+                PeerCallerTune("classic_ringback", "Classic Ringback", null)
+            }
+        }.getOrDefault(PeerCallerTune("classic_ringback", "Classic Ringback", null))
+    }
+
     suspend fun renameHandle(current: UserProfile, rawNewHandle: String): Result<String> {
         val path = "handles/${rawNewHandle.trim().lowercase().removePrefix("@")}"
         return try {

@@ -163,6 +163,12 @@ class LinkoViewModel(
     val selectedCallerTuneId: StateFlow<String> = prefs.selectedCallerTuneId
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "classic_ringback")
 
+    val customCallerTunePath: StateFlow<String> = prefs.customCallerTunePath
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    val customCallerTuneName: StateFlow<String> = prefs.customCallerTuneName
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
     val contactRingtones: StateFlow<Map<String, String>> = prefs.contactRingtones
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
@@ -773,6 +779,77 @@ class LinkoViewModel(
 
     suspend fun fetchPeerCallerTuneId(peerUid: String): String {
         return coreRepo.fetchUserCallerTuneId(peerUid)
+    }
+
+    suspend fun fetchPeerCallerTune(peerUid: String): com.example.data.PeerCallerTune {
+        return coreRepo.fetchPeerCallerTune(appContext, peerUid)
+    }
+
+    /**
+     * Trims [startMs]..[endMs] from [sourceUri] into a compact AAC `.m4a` clip and
+     * applies it to Ringtone, Caller Tune (uploaded to Firestore /callerTunes/{uid}),
+     * or Both. Returns null on success or a user-facing error message.
+     */
+    suspend fun applyCustomSongClip(
+        sourceUri: android.net.Uri,
+        songTitle: String,
+        startMs: Long,
+        endMs: Long,
+        target: com.example.ui.components.ClipTarget
+    ): String? {
+        val cleanTitle = songTitle.trim().take(64).ifBlank { "Custom Song" }
+        val trimRes = com.example.calls.LinkoAudioClipper.trimToCompactM4a(
+            context = appContext,
+            sourceUri = sourceUri,
+            startMs = startMs,
+            endMs = endMs,
+            outputFileName = "custom_selected_clip.m4a"
+        )
+        val clip = trimRes.getOrElse { err ->
+            return err.localizedMessage ?: "Could not trim this audio file."
+        }
+
+        val wantRingtone = target == com.example.ui.components.ClipTarget.RINGTONE ||
+            target == com.example.ui.components.ClipTarget.BOTH
+        val wantCallerTune = target == com.example.ui.components.ClipTarget.CALLER_TUNE ||
+            target == com.example.ui.components.ClipTarget.BOTH
+
+        if (wantRingtone) {
+            val rtFile = java.io.File(appContext.filesDir, "linko_tones/custom_ringtone_clip.m4a")
+            runCatching { clip.file.copyTo(rtFile, overwrite = true) }
+            val uriStr = android.net.Uri.fromFile(if (rtFile.exists()) rtFile else clip.file).toString()
+            prefs.setCustomRingtone(uriStr, cleanTitle)
+        }
+
+        var callerTuneSyncError: String? = null
+        if (wantCallerTune) {
+            val ctFile = java.io.File(appContext.filesDir, "linko_tones/custom_callertune_clip.m4a")
+            runCatching { clip.file.copyTo(ctFile, overwrite = true) }
+            val targetFile = if (ctFile.exists()) ctFile else clip.file
+            val base64 = com.example.calls.LinkoAudioClipper.encodeClipToBase64(targetFile)
+            if (base64 == null) {
+                return "Clip is too large to sync as a Caller Tune. Try a shorter segment (10–20s)."
+            }
+            prefs.setCustomCallerTune(targetFile.absolutePath, cleanTitle)
+            val uploadRes = coreRepo.uploadCustomCallerTune(
+                title = cleanTitle,
+                audioBase64 = base64,
+                mimeType = clip.mimeType,
+                durationMs = clip.durationMs
+            )
+            if (uploadRes.isFailure) {
+                callerTuneSyncError = uploadRes.exceptionOrNull()?.localizedMessage
+                    ?: "Saved locally, but cloud Caller Tune sync failed."
+            }
+        }
+
+        _snackbarMessage.value = when {
+            callerTuneSyncError != null -> callerTuneSyncError
+            target == com.example.ui.components.ClipTarget.BOTH -> "Saved '$cleanTitle' to Ringtone & Caller Tune"
+            target == com.example.ui.components.ClipTarget.RINGTONE -> "Custom ringtone saved: $cleanTitle"
+            else -> "Custom Caller Tune live: $cleanTitle"
+        }
+        return null
     }
 
     fun ensureBackgroundCallServiceRunning() {

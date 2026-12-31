@@ -33,6 +33,12 @@ data class UserProfile(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+data class PeerCallerTune(
+    val tuneId: String,
+    val title: String,
+    val localClipFile: java.io.File? = null
+)
+
 @Keep
 @IgnoreExtraProperties
 data class HandleIndex(

@@ -32,6 +32,8 @@ class LinkoPreferences(private val context: Context) {
     private val keyVibrationPreset = stringPreferencesKey("vibration_preset_id")
     private val keyFadeInRingtone = booleanPreferencesKey("fade_in_ringtone")
     private val keyCallerTuneId = stringPreferencesKey("selected_caller_tune_id")
+    private val keyCustomCallerTunePath = stringPreferencesKey("custom_caller_tune_path")
+    private val keyCustomCallerTuneName = stringPreferencesKey("custom_caller_tune_name")
     private val keyContactRingtonesJson = stringPreferencesKey("contact_ringtones_json")
 
     val darkTheme: Flow<Boolean> = context.linkoDataStore.data.map { prefs ->
@@ -108,6 +110,14 @@ class LinkoPreferences(private val context: Context) {
 
     val selectedCallerTuneId: Flow<String> = context.linkoDataStore.data.map { prefs ->
         prefs[keyCallerTuneId] ?: "classic_ringback"
+    }
+
+    val customCallerTunePath: Flow<String> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyCustomCallerTunePath] ?: ""
+    }
+
+    val customCallerTuneName: Flow<String> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyCustomCallerTuneName] ?: ""
     }
 
     val contactRingtones: Flow<Map<String, String>> = context.linkoDataStore.data.map { prefs ->
@@ -204,6 +214,14 @@ class LinkoPreferences(private val context: Context) {
 
     suspend fun setSelectedCallerTuneId(id: String) {
         context.linkoDataStore.edit { it[keyCallerTuneId] = id.ifBlank { "classic_ringback" } }
+    }
+
+    suspend fun setCustomCallerTune(localClipPath: String, displayName: String) {
+        context.linkoDataStore.edit {
+            it[keyCustomCallerTunePath] = localClipPath
+            it[keyCustomCallerTuneName] = displayName.trim().take(80)
+            if (localClipPath.isNotBlank()) it[keyCallerTuneId] = "custom_audio"
+        }
     }
 
     suspend fun setContactRingtone(peerUid: String, ringtoneId: String) {

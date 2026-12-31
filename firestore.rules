@@ -554,6 +554,23 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // --- 15. /callerTunes/{uid} (custom trimmed AAC caller tune clip synced per user) ---
+    match /callerTunes/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if false;
+      allow create, update: if isOwner(uid) &&
+        isValidId(uid) &&
+        incoming().uid == request.auth.uid &&
+        incoming().keys().hasAll(['uid', 'title', 'audioBase64', 'mimeType', 'durationMs', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'title', 'audioBase64', 'mimeType', 'durationMs', 'updatedAt']) &&
+        incoming().title is string && incoming().title.size() <= 80 &&
+        incoming().audioBase64 is string && incoming().audioBase64.size() >= 100 && incoming().audioBase64.size() <= 700000 &&
+        incoming().mimeType is string && incoming().mimeType.size() <= 40 &&
+        incoming().durationMs is int && incoming().durationMs >= 1000 && incoming().durationMs <= 35000 &&
+        isValidTimestamp(incoming().updatedAt);
+      allow delete: if isOwner(uid) && isValidId(uid);
+    }
+
     // --- 11. /incomingCalls/{callId} ---
     match /incomingCalls/{callId} {
       allow get: if isSignedIn() && isValidId(callId) && request.auth.uid in existing().memberUids;

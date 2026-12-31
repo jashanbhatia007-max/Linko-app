@@ -38,6 +38,7 @@ object LinkoToneCatalog {
     const val RINGTONE_DEVICE_DEFAULT = "device_default"
     const val RINGTONE_SILENT = "silent"
     const val RINGTONE_CUSTOM = "custom_audio"
+    const val CALLER_TUNE_CUSTOM = "custom_audio"
     const val DEFAULT_CALLER_TUNE = "classic_ringback"
 
     val ringtones: List<RingtoneOption> = listOf(

@@ -619,12 +619,18 @@ fun SettingsScreen(
         val selectedRingtoneId by viewModel.selectedRingtoneId.collectAsState()
         val customRingtoneName by viewModel.customRingtoneName.collectAsState()
         val selectedCallerTuneId by viewModel.selectedCallerTuneId.collectAsState()
+        val customCallerTuneName by viewModel.customCallerTuneName.collectAsState()
         val activeRingtoneLabel = if (selectedRingtoneId == LinkoToneCatalog.RINGTONE_CUSTOM && customRingtoneName.isNotBlank()) {
             customRingtoneName
         } else {
             LinkoToneCatalog.findRingtone(selectedRingtoneId).title
         }
         val activeCallerTune = LinkoToneCatalog.findCallerTune(selectedCallerTuneId)
+        val activeCallerTuneLabel = if (selectedCallerTuneId == LinkoToneCatalog.CALLER_TUNE_CUSTOM && customCallerTuneName.isNotBlank()) {
+            "$customCallerTuneName · Custom Song"
+        } else {
+            "${activeCallerTune.title} · ${activeCallerTune.mood}"
+        }
         LinkoCard(contentPadding = PaddingValues(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -679,7 +685,7 @@ fun SettingsScreen(
                 Icon(Icons.Outlined.MusicNote, null, tint = SignalGreen, modifier = Modifier.size(18.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text("My Caller Tune", style = MaterialTheme.typography.bodyMedium, color = c.textPrimary)
-                    Text("${activeCallerTune.title} · ${activeCallerTune.mood}", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                    Text(activeCallerTuneLabel, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
                 }
                 Text("Change", style = MaterialTheme.typography.labelMedium, color = c.accent)
             }
