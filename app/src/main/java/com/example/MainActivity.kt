@@ -3,6 +3,7 @@ package com.example
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -150,6 +151,17 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureIntentExtras(intent)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) &&
+            com.example.calls.LinkoCallService.currentRingingCallId != null
+        ) {
+            com.example.calls.LinkoCallService.silenceRinging(this)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun captureIntentExtras(intent: Intent?) {

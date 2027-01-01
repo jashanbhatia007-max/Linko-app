@@ -159,13 +159,13 @@ fun RecoveryScreen(
             }
             Spacer(Modifier.width(4.dp))
             Column {
-                LinkoEyebrow(text = "Cryptographic Recovery")
+                LinkoEyebrow(text = "Account Recovery")
                 Text("Restore Profile", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
             }
         }
 
         Text(
-            text = "Enter your secret LINKO backup key (and optionally attach your .linko-backup file to restore your E2EE private keys). We verify the SHA-256 proof server-side without ever uploading your raw key.",
+            text = "Enter your secret LINKO backup key (and optionally attach your backup file) to restore your profile and chats.",
             style = MaterialTheme.typography.bodyMedium,
             color = c.textSecondary
         )

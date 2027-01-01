@@ -310,18 +310,6 @@ fun SettingsScreen(
                 testTag = "ai_helpers_toggle"
             )
             DotMatrixDivider(Modifier.padding(vertical = 8.dp))
-            Text("Default Packet TTL", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(3, 5, 8).forEach { ttl ->
-                    FilterChip(
-                        selected = p.defaultTtl == ttl,
-                        onClick = { viewModel.updateProfile(defaultTtl = ttl) },
-                        label = { Text("$ttl hops", style = MaterialTheme.typography.labelMedium) }
-                    )
-                }
-            }
-            DotMatrixDivider(Modifier.padding(vertical = 8.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -872,7 +860,7 @@ fun SettingsScreen(
                         Text(key, style = MaterialTheme.typography.labelLarge, color = c.textPrimary)
                     }
                     Text(
-                        "Only its SHA-256 hash is stored online. Save this key and export an encrypted .linko-backup file to preserve your E2EE private keys.",
+                        "Save this recovery key safely and export a backup file to restore your account and chats on another phone.",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.textSecondary
                     )
@@ -892,7 +880,7 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White)
-                    ) { Text("Export Encrypted .linko-backup") }
+                    ) { Text("Export Backup File") }
                 }
             },
             confirmButton = {
@@ -957,7 +945,7 @@ fun SettingsScreen(
             containerColor = c.surface,
             title = { Text("Delete Account?", color = c.textPrimary) },
             text = {
-                Text("This removes your profile, @handle, LNK ID, public key, and local encryption keys.", color = c.textSecondary)
+                Text("This removes your profile, @handle, LNK ID, and saved data on this device.", color = c.textSecondary)
             },
             confirmButton = {
                 Button(

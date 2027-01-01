@@ -288,10 +288,10 @@ fun OnboardingProfileScreen(
             if (isSaving) {
                 CircularProgressIndicator(Modifier.size(20.dp), Color.White, strokeWidth = 2.dp)
                 Spacer(Modifier.width(10.dp))
-                Text("Generating E2EE Keys…")
+                Text("Setting up your profile…")
             } else {
                 Text(
-                    "Create Profile & Keys",
+                    "Create Profile",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
             }

@@ -257,7 +257,7 @@ fun ChatsScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        // Quick Tools Strip
+        // Unified Filter & Quick Actions Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -265,6 +265,14 @@ fun ChatsScreen(
                 .padding(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            listOf(0 to "All", 1 to "Unread", 2 to "Groups", 3 to "Direct").forEach { (id, label) ->
+                FilterChip(
+                    selected = inboxFilter == id,
+                    onClick = { inboxFilter = id },
+                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier.testTag("inbox_filter_${label.lowercase()}")
+                )
+            }
             FilterChip(
                 selected = false,
                 onClick = { showPeoplePresence = true },
@@ -307,7 +315,7 @@ fun ChatsScreen(
                 selected = false,
                 onClick = { showJoinGroup = true },
                 leadingIcon = { Icon(Icons.Outlined.Key, null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Join Code", style = MaterialTheme.typography.labelMedium) },
+                label = { Text("Join", style = MaterialTheme.typography.labelMedium) },
                 modifier = Modifier.testTag("chip_join_group")
             )
             if (hiddenCount > 0 || showHiddenFolder) {
@@ -329,25 +337,7 @@ fun ChatsScreen(
             }
         }
 
-        // Inbox Category Filter Chips
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(0 to "All", 1 to "Unread", 2 to "Groups", 3 to "Direct").forEach { (id, label) ->
-                FilterChip(
-                    selected = inboxFilter == id,
-                    onClick = { inboxFilter = id },
-                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                    modifier = Modifier.testTag("inbox_filter_${label.lowercase()}")
-                )
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
         // Missed Calls Banner with 1-tap Call Back
         if (latestMissedCall != null) {
@@ -417,9 +407,9 @@ fun ChatsScreen(
         if (filtered.isEmpty()) {
             LinkoEmptyState(
                 icon = Icons.Outlined.ChatBubbleOutline,
-                eyebrow = "End-to-End Encrypted",
+                eyebrow = "Private Messaging",
                 title = if (searchQuery.isBlank()) "No conversations yet" else "No matching chats",
-                subtitle = "Look up someone by @username, LNK-XXXX-XXXX ID, or scan their QR code to start an encrypted chat.",
+                subtitle = "Look up someone by @username, LNK-XXXX-XXXX ID, or scan their QR code to start chatting.",
                 modifier = Modifier.weight(1f),
                 action = {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -443,8 +433,7 @@ fun ChatsScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp)
             ) {
                 items(filtered, key = { it.id }) { conv ->
                     val otherTyping = conv.typingUids.any { it != myUid }
@@ -455,13 +444,16 @@ fun ChatsScreen(
                     val unread = unreadCounts[conv.id] ?: 0
                     var menuOpen by remember { mutableStateOf(false) }
 
-                    LinkoCard(
-                        onClick = { onOpenConversation(conv.id) },
-                        cornerRadius = 16.dp,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("conversation_row_${conv.id}")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenConversation(conv.id) }
+                            .testTag("conversation_row_${conv.id}")
                     ) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -478,7 +470,7 @@ fun ChatsScreen(
                                 LinkoAvatar(
                                     displayName = localTitle,
                                     colorHex = conv.displayColor(myUid),
-                                    size = 48.dp,
+                                    size = 50.dp,
                                     avatarBase64 = rowAvatar,
                                     badgeIcon = if (conv.type == "group") Icons.Outlined.Groups else null
                                 )
@@ -489,7 +481,7 @@ fun ChatsScreen(
                                             .align(Alignment.BottomEnd)
                                             .clip(CircleShape)
                                             .background(if (rowOnline) SignalGreen else c.textTertiary)
-                                            .border(2.dp, c.surface, CircleShape)
+                                            .border(2.dp, c.canvas, CircleShape)
                                     )
                                 }
                             }
@@ -528,16 +520,8 @@ fun ChatsScreen(
                                 Spacer(Modifier.height(3.dp))
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    if (conv.type == "direct") {
-                                        Icon(
-                                            Icons.Outlined.Lock,
-                                            contentDescription = "Encrypted",
-                                            tint = c.accent,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                    }
                                     Text(
                                         text = if (otherTyping) "typing…" else conv.lastPreview,
                                         style = MaterialTheme.typography.bodySmall,
@@ -602,6 +586,13 @@ fun ChatsScreen(
                                 }
                             }
                         }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 82.dp, end = 20.dp)
+                                .height(1.dp)
+                                .background(c.border.copy(alpha = 0.6f))
+                        )
                     }
                 }
             }

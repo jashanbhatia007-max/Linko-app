@@ -523,17 +523,14 @@ fun ChatDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (conv.type == "direct") {
-                                Icon(Icons.Outlined.Lock, contentDescription = null, tint = c.accent, modifier = Modifier.size(11.dp))
-                            }
                             val peerPresence = if (conv.type == "direct") peerPresenceMap[headerPeerUid] else null
                             val peerIsOnline = peerPresence?.isCurrentlyOnline() == true
                             val presenceText = when {
                                 peerTyping -> "typing…"
-                                conv.type == "group" -> "${conv.memberUids.size} members · Tap for info"
+                                conv.type == "group" -> "${conv.memberUids.size} members"
                                 peerIsOnline -> "Online"
                                 peerPresence != null && peerPresence.showLastSeen && peerPresence.lastSeenAt != null -> {
-                                    "Offline · Last seen ${SimpleDateFormat("h:mm a", Locale.US).format(peerPresence.lastSeenAt.toDate())}"
+                                    "Last seen ${SimpleDateFormat("h:mm a", Locale.US).format(peerPresence.lastSeenAt.toDate())}"
                                 }
                                 peerPresence != null && peerPresence.showLastSeen -> "Offline"
                                 else -> conv.displayHandle(myUid)
@@ -1482,16 +1479,8 @@ fun ChatDetailScreen(
                                     if (msg.edited && !msg.deleted) {
                                         Text(
                                             "edited",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                             color = txtColor.copy(alpha = 0.55f)
-                                        )
-                                    }
-                                    if (msg.encrypted) {
-                                        Icon(
-                                            Icons.Outlined.Lock,
-                                            contentDescription = "Encrypted",
-                                            tint = if (isMine) c.accent else c.accent,
-                                            modifier = Modifier.size(10.dp)
                                         )
                                     }
                                     val ts = msg.createdAt?.toDate()?.let {
@@ -1499,7 +1488,7 @@ fun ChatDetailScreen(
                                     }.orEmpty()
                                     Text(
                                         text = ts,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                         color = txtColor.copy(alpha = 0.55f)
                                     )
                                     if (isMine) {
@@ -1805,13 +1794,13 @@ fun ChatDetailScreen(
                                 Text(
                                     if (isRecording) "Recording voice note…"
                                     else if (editingTarget != null) "Edit message…"
-                                    else if (conv.type == "direct") "Encrypted message…"
+                                    else if (conv.type == "direct") "Message…"
                                     else "Message group…",
                                     color = c.textTertiary
                                 )
                             },
                             maxLines = 4,
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(22.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = c.accent,
                                 unfocusedBorderColor = c.border,
@@ -2029,14 +2018,6 @@ fun ChatDetailScreen(
                             Text(if (isPinned) "Unpin message" else "Pin message", color = c.textPrimary, modifier = Modifier.weight(1f))
                         }
                         TextButton(
-                            onClick = { envelopeMessage = msg; selectedMessage = null },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Outlined.Info, null, tint = c.textPrimary)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Inspect Envelope (TTL / Encryption)", color = c.textPrimary, modifier = Modifier.weight(1f))
-                        }
-                        TextButton(
                             onClick = { forwardMessage = msg; selectedMessage = null },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -2073,48 +2054,6 @@ fun ChatDetailScreen(
             },
             confirmButton = {
                 TextButton(onClick = { selectedMessage = null }) { Text("Close", color = c.textSecondary) }
-            }
-        )
-    }
-
-    // Message Envelope Inspector
-    envelopeMessage?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { envelopeMessage = null },
-            containerColor = c.surface,
-            title = {
-                Column {
-                    LinkoEyebrow(text = "Packet Inspector")
-                    Text("Message Envelope", color = c.textPrimary)
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val othersCount = (conv.memberUids.size - 1).coerceAtLeast(1)
-                    val deliveredCount = msg.deliveredByUids.count { it != msg.senderUid }
-                    val seenCount = msg.readByUids.count { it != msg.senderUid }
-                    val statusText = when {
-                        msg.createdAt == null -> "Sending…"
-                        seenCount > 0 && conv.type == "group" -> "Seen ($seenCount/$othersCount) · Delivered ($deliveredCount/$othersCount)"
-                        seenCount > 0 -> "Seen (blue double tick)"
-                        deliveredCount > 0 && conv.type == "group" -> "Delivered ($deliveredCount/$othersCount)"
-                        deliveredCount > 0 -> "Delivered (double tick)"
-                        else -> "Sent (single tick)"
-                    }
-                    EnvelopeRow("Status", statusText)
-                    EnvelopeRow("Encryption", if (msg.encrypted) "ECDH-P256-AES-GCM-256" else "Group / Plain")
-                    EnvelopeRow("TTL", "${msg.ttl} hops")
-                    EnvelopeRow("Hop Count", "${msg.hopCount}")
-                    EnvelopeRow("Transport", msg.transport.uppercase())
-                    EnvelopeRow("Size", MediaUtils.formatBytes((msg.mediaSizeBytes ?: 0) + msg.ciphertext.length))
-                    EnvelopeRow("Message ID", msg.id.take(16))
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { envelopeMessage = null },
-                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White)
-                ) { Text("Done") }
             }
         )
     }
@@ -2391,18 +2330,6 @@ private fun getBestLastKnownLocation(context: Context): Location? {
         }
     }
     return best
-}
-
-@Composable
-private fun EnvelopeRow(label: String, value: String) {
-    val c = LinkoThemeTokens.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = c.textTertiary)
-        Text(value, style = MaterialTheme.typography.labelMedium, color = c.textPrimary)
-    }
 }
 
 @Composable

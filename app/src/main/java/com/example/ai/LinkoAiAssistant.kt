@@ -135,6 +135,16 @@ object LinkoAiAssistant {
         )
     }
 
+    private fun userFacingError(e: Exception): String {
+        val raw = e.localizedMessage.orEmpty()
+        val lower = raw.lowercase()
+        return if ("app check" in lower || "token is invalid" in lower || "attestation" in lower) {
+            "App verification (Firebase App Check) failed on this build. Please update to the latest APK signed with the registered key."
+        } else {
+            raw.ifBlank { "AI request failed. Please try again." }
+        }
+    }
+
     private fun isTransientFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
@@ -214,7 +224,7 @@ object LinkoAiAssistant {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Smart reply failed", e)
-            Result.failure(e)
+            Result.failure(IllegalStateException(userFacingError(e), e))
         }
     }
 
@@ -267,7 +277,7 @@ object LinkoAiAssistant {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Chat summary failed", e)
-            Result.failure(e)
+            Result.failure(IllegalStateException(userFacingError(e), e))
         }
     }
 }

@@ -80,7 +80,7 @@ object LinkoNotificationHelper {
             "Messages",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Encrypted direct and group messages."
+            description = "Direct and group messages."
             enableVibration(true)
             setShowBadge(true)
         }
@@ -119,7 +119,7 @@ object LinkoNotificationHelper {
             "Background Alerts Service",
             NotificationManager.IMPORTANCE_MIN
         ).apply {
-            description = "Keeps encrypted message and call alerts live in the background."
+            description = "Keeps message and call alerts live in the background."
             setShowBadge(false)
             setSound(null, null)
             enableVibration(false)
@@ -167,9 +167,9 @@ object LinkoNotificationHelper {
 
         val safeTitle = if (hidePreview) "LINKO" else title.ifBlank { "LINKO" }
         val safeBody = if (hidePreview) {
-            "New encrypted message"
+            "New message"
         } else {
-            preview.ifBlank { "New encrypted message" }.take(160)
+            preview.ifBlank { "New message" }.take(160)
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
@@ -287,7 +287,7 @@ object LinkoNotificationHelper {
         )
 
         val title = if (isVideo) "Incoming video call" else "Incoming voice call"
-        val body = if (hidePreview) "Tap to answer in LINKO" else "$safeCaller · Encrypted"
+        val body = if (hidePreview) "Tap to answer in LINKO" else "$safeCaller · Incoming call"
         val ringtoneUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
 
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)

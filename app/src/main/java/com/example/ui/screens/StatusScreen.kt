@@ -208,7 +208,7 @@ fun StatusScreen(viewModel: LinkoViewModel) {
                 icon = Icons.Outlined.RadioButtonChecked,
                 eyebrow = "Contacts Only",
                 title = "No contact updates right now",
-                subtitle = "Statuses posted by your contacts appear here for 24 hours. React or reply directly into your encrypted 1-on-1 chat.",
+                subtitle = "Statuses posted by your contacts appear here for 24 hours. React or reply directly into your 1-on-1 chat.",
                 modifier = Modifier.weight(1f)
             )
         } else {
@@ -1070,7 +1070,7 @@ private fun FullscreenStoryViewer(
                         OutlinedTextField(
                             value = replyText,
                             onValueChange = { replyText = it },
-                            placeholder = { Text("Reply privately (E2EE)…", color = Color.White.copy(0.6f)) },
+                            placeholder = { Text("Send a reply…", color = Color.White.copy(0.6f)) },
                             singleLine = true,
                             shape = RoundedCornerShape(22.dp),
                             colors = OutlinedTextFieldDefaults.colors(

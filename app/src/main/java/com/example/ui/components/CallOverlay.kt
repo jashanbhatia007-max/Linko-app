@@ -432,22 +432,16 @@ fun CallOverlay(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
-                        color = Color.Black.copy(alpha = 0.55f),
+                        color = Color.Black.copy(alpha = 0.50f),
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(Icons.Outlined.Lock, null, tint = SignalGreen, modifier = Modifier.size(13.dp))
-                            Text(
-                                text = if (isVideo) "E2E Video" else "E2E Voice",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.9f)
-                            )
-                        }
+                        Text(
+                            text = if (isVideo) "Video Call" else "Voice Call",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.9f),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
                     }
 
                     if (call.status == "accepted") {
@@ -523,7 +517,7 @@ fun CallOverlay(
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = when (call.status) {
-                            "ringing" -> if (isOutgoing) "Ringing… (45s timeout)" else "Incoming ${call.callType} call…"
+                            "ringing" -> if (isOutgoing) "Ringing…" else "Incoming ${call.callType} call…"
                             "accepted" -> "$connectionLabel · ${String.format(Locale.US, "%02d:%02d", elapsedSec / 60, elapsedSec % 60)}"
                             "missed" -> "No answer · Missed call"
                             "declined" -> "Call declined"
@@ -532,41 +526,6 @@ fun CallOverlay(
                         style = MaterialTheme.typography.labelLarge,
                         color = if (call.status == "accepted") SignalGreen else Color.White.copy(alpha = 0.75f)
                     )
-                    if (isOutgoing && call.status == "ringing" && playingPeerTune != null) {
-                        val tuneLabel = playingPeerTune!!.title
-                        val pulseTransition = rememberInfiniteTransition(label = "callerTunePulse")
-                        val pulseAlpha by pulseTransition.animateFloat(
-                            initialValue = 0.55f,
-                            targetValue = 1.0f,
-                            animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
-                            label = "callerTuneAlpha"
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Surface(
-                            color = Color.White.copy(alpha = 0.08f),
-                            shape = RoundedCornerShape(20.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
-                                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    Icons.Outlined.MusicNote,
-                                    contentDescription = "Caller Tune",
-                                    tint = LinkoRed,
-                                    modifier = Modifier.size(16.dp).alpha(pulseAlpha)
-                                )
-                                Text(
-                                    text = "Caller Tune · $tuneLabel",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White.copy(alpha = 0.90f)
-                                )
-                            }
-                        }
-                    }
                 }
             }
 

@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
@@ -55,6 +57,22 @@ class LinkoCallService : Service() {
     private var timeoutRunnable: Runnable? = null
     private var activeCallId: String? = null
     private var ringingGeneration: Int = 0
+    private var ringStartedAtMs: Long = 0L
+    private var volumeReceiverRegistered = false
+    private val volumeButtonReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
+                if (System.currentTimeMillis() - ringStartedAtMs > 450L && currentRingingCallId != null) {
+                    stopRinging()
+                }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        activeInstance = this
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -122,6 +140,10 @@ class LinkoCallService : Service() {
                 }
             }
 
+            ACTION_SILENCE_RING -> {
+                stopRinging()
+            }
+
             ACTION_DECLINE_CALL -> {
                 val callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty().ifBlank { activeCallId.orEmpty() }
                 stopRingingAndListeners()
@@ -182,6 +204,7 @@ class LinkoCallService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         stopRingingAndListeners()
         serviceScope.cancel()
         super.onDestroy()
@@ -276,6 +299,8 @@ class LinkoCallService : Service() {
 
     private fun startRinging(callerUid: String = "") {
         stopRinging()
+        ringStartedAtMs = System.currentTimeMillis()
+        registerVolumeReceiver()
         val gen = ++ringingGeneration
         val ctx = applicationContext
         serviceScope.launch {
@@ -341,8 +366,33 @@ class LinkoCallService : Service() {
         }
     }
 
+    private fun registerVolumeReceiver() {
+        if (volumeReceiverRegistered) return
+        try {
+            val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+            ContextCompat.registerReceiver(
+                this,
+                volumeButtonReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            volumeReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterVolumeReceiver() {
+        if (!volumeReceiverRegistered) return
+        try {
+            unregisterReceiver(volumeButtonReceiver)
+        } catch (_: Exception) {
+        }
+        volumeReceiverRegistered = false
+    }
+
     private fun stopRinging() {
         ringingGeneration++
+        unregisterVolumeReceiver()
         try {
             tonePlayer.stop()
         } catch (_: Exception) {
@@ -462,7 +512,7 @@ class LinkoCallService : Service() {
             .setSmallIcon(R.mipmap.ic_launcher)
             .setColor(ContextCompat.getColor(this, R.color.linko_accent_red))
             .setContentTitle(if (isVideo) "LINKO Video Call" else "LINKO Voice Call")
-            .setContentText("Connected with $peerName · Encrypted")
+            .setContentText("Connected with $peerName")
             .setOngoing(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(pending)
@@ -477,6 +527,7 @@ class LinkoCallService : Service() {
         const val ACTION_TEST_INCOMING = "com.example.action.TEST_INCOMING_CALL"
         const val ACTION_ACTIVE_CALL = "com.example.action.ACTIVE_CALL"
         const val ACTION_DECLINE_CALL = "com.example.action.DECLINE_CALL"
+        const val ACTION_SILENCE_RING = "com.example.action.SILENCE_RING"
         const val ACTION_STOP = "com.example.action.STOP_CALL"
         const val EXTRA_CALL_ID = "extra_call_id"
         const val EXTRA_CALL_NAME = "extra_call_name"
@@ -491,8 +542,27 @@ class LinkoCallService : Service() {
         private val TERMINAL_STATUSES = setOf("accepted", "declined", "missed", "ended")
 
         @Volatile
+        private var activeInstance: LinkoCallService? = null
+
+        @Volatile
         var currentRingingCallId: String? = null
             private set
+
+        fun silenceRinging(context: Context) {
+            val svc = activeInstance
+            if (svc != null) {
+                svc.mainHandler.post { svc.stopRinging() }
+            } else if (currentRingingCallId != null) {
+                try {
+                    context.startService(
+                        Intent(context, LinkoCallService::class.java).apply {
+                            action = ACTION_SILENCE_RING
+                        }
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
 
         fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -514,7 +584,7 @@ class LinkoCallService : Service() {
                 "Ongoing Calls",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Active encrypted LINKO call indicator."
+                description = "Active LINKO call indicator."
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             nm.createNotificationChannel(incoming)

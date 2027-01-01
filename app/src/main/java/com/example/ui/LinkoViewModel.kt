@@ -734,7 +734,7 @@ class LinkoViewModel(
         for (msg in list) {
             if (msg.encrypted && LinkoCrypto.isEncryptedEnvelope(msg.ciphertext)) {
                 val plain = if (peerKey != null) LinkoCrypto.decryptMessage(msg.ciphertext, peerKey) else null
-                nextBody[msg.id] = plain ?: "🔒 Encrypted message (key unavailable)"
+                nextBody[msg.id] = plain ?: "Message unavailable"
             } else {
                 nextBody[msg.id] = msg.ciphertext
             }
@@ -742,7 +742,7 @@ class LinkoViewModel(
             if (!cap.isNullOrBlank()) {
                 if (msg.encrypted && LinkoCrypto.isEncryptedEnvelope(cap)) {
                     nextCaps[msg.id] = (if (peerKey != null) LinkoCrypto.decryptMessage(cap, peerKey) else null)
-                        ?: "🔒 Encrypted caption"
+                        ?: "Caption unavailable"
                 } else {
                     nextCaps[msg.id] = cap
                 }
@@ -1720,7 +1720,7 @@ class LinkoViewModel(
             val convRes = chatRepo.openOrCreateDirectChat(me, peer)
             convRes.onSuccess { conv ->
                 chatRepo.sendMessage(conv, me, "text", messageText, replyToStatusId = status.id)
-                    .onSuccess { _snackbarMessage.value = "Sent encrypted reply to ${status.authorName}" }
+                    .onSuccess { _snackbarMessage.value = "Sent reply to ${status.authorName}" }
             }
         }
     }

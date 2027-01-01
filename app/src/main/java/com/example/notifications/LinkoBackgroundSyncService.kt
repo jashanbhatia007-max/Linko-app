@@ -93,7 +93,7 @@ class LinkoBackgroundSyncService : Service() {
             .setSmallIcon(R.mipmap.ic_launcher)
             .setColor(ContextCompat.getColor(this, R.color.linko_accent_red))
             .setContentTitle("LINKO")
-            .setContentText("Listening for encrypted messages & calls")
+            .setContentText("Listening for messages & calls")
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setOngoing(true)
             .setSilent(true)

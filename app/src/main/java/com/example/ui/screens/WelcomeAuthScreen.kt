@@ -112,7 +112,7 @@ fun WelcomeAuthScreen(
                             color = c.textPrimary
                         )
                         Text(
-                            text = "E2EE · P2P · NO EMAIL",
+                            text = "PRIVATE · INSTANT · NO EMAIL",
                             style = MaterialTheme.typography.labelSmall,
                             color = c.textTertiary
                         )
@@ -135,7 +135,7 @@ fun WelcomeAuthScreen(
                 )
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = "No email, phone number, or password. Claim a unique @handle and LNK ID with on-device ECDH P-256 encryption.",
+                    text = "No email, phone number, or password. Claim a unique @handle and LNK ID and start chatting right away.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = c.textSecondary
                 )
@@ -146,9 +146,9 @@ fun WelcomeAuthScreen(
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     FeatureRow(
-                        icon = Icons.Outlined.Lock,
-                        title = "On-Device E2EE",
-                        detail = "Private keys stay locked in Android Keystore."
+                        icon = Icons.Outlined.Shield,
+                        title = "Private by Default",
+                        detail = "Your conversations and calls stay between you and your contacts."
                     )
                     FeatureRow(
                         icon = Icons.Outlined.QrCode2,
