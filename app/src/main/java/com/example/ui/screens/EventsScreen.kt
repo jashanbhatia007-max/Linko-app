@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -74,7 +75,8 @@ import com.example.ui.theme.parseHexColor
 
 @Composable
 fun EventsScreen(
-    viewModel: LinkoViewModel
+    viewModel: LinkoViewModel,
+    onOpenSettings: () -> Unit = {}
 ) {
     val c = LinkoThemeTokens.colors
     val myUid = viewModel.uid
@@ -128,6 +130,12 @@ fun EventsScreen(
                         text = eyebrow,
                         dotColor = if (upcomingEvents.isNotEmpty() || pendingCount > 0) SignalGreen else c.accent
                     )
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("open_settings_button")
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = c.textPrimary)
                 }
             }
 

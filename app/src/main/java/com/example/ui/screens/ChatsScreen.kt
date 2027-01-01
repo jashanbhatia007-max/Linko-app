@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -110,7 +111,8 @@ fun ChatsScreen(
     viewModel: LinkoViewModel,
     onOpenConversation: (String) -> Unit,
     onOpenQr: () -> Unit,
-    onOpenFind: () -> Unit
+    onOpenFind: () -> Unit,
+    onOpenSettings: () -> Unit = {}
 ) {
     val c = LinkoThemeTokens.colors
     val conversations by viewModel.conversations.collectAsState()
@@ -136,6 +138,7 @@ fun ChatsScreen(
     var showPeoplePresence by remember { mutableStateOf(false) }
     var showHiddenFolder by remember { mutableStateOf(false) }
     var showHiddenPinPrompt by remember { mutableStateOf(false) }
+    var showHeaderMoreMenu by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<Conversation?>(null) }
 
     val blockedUids = myProfile?.blockedUids ?: emptyList()
@@ -223,12 +226,51 @@ fun ChatsScreen(
                     LinkoEyebrow(text = "${conversations.size} active", dotColor = c.accent)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                IconButton(onClick = onOpenQr, modifier = Modifier.testTag("chats_qr_button")) {
-                    Icon(Icons.Outlined.QrCode2, contentDescription = "QR Connect", tint = c.textPrimary)
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { showCreateGroup = true }, modifier = Modifier.testTag("new_group_button")) {
                     Icon(Icons.Outlined.GroupAdd, contentDescription = "New Group", tint = c.textPrimary)
+                }
+                Box {
+                    IconButton(onClick = { showHeaderMoreMenu = true }, modifier = Modifier.testTag("chats_more_button")) {
+                        Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = c.textPrimary)
+                    }
+                    DropdownMenu(
+                        expanded = showHeaderMoreMenu,
+                        onDismissRequest = { showHeaderMoreMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("QR Connect") },
+                            leadingIcon = { Icon(Icons.Outlined.QrCode2, null) },
+                            onClick = { showHeaderMoreMenu = false; onOpenQr() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Call History") },
+                            leadingIcon = { Icon(Icons.Outlined.History, null) },
+                            onClick = { showHeaderMoreMenu = false; showCallHistory = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Starred Messages") },
+                            leadingIcon = { Icon(Icons.Outlined.StarBorder, null) },
+                            onClick = {
+                                showHeaderMoreMenu = false
+                                viewModel.loadStarredMessages()
+                                showStarred = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Broadcast Message") },
+                            leadingIcon = { Icon(Icons.Outlined.Campaign, null) },
+                            onClick = { showHeaderMoreMenu = false; showBroadcast = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Join Group by Code") },
+                            leadingIcon = { Icon(Icons.Outlined.Key, null) },
+                            onClick = { showHeaderMoreMenu = false; showJoinGroup = true }
+                        )
+                    }
+                }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("open_settings_button")) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = c.textPrimary)
                 }
             }
         }
@@ -257,7 +299,7 @@ fun ChatsScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        // Unified Filter & Quick Actions Strip
+        // Clean Filter Strip (extra actions live in top-right More menu)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -286,37 +328,6 @@ fun ChatsScreen(
                 },
                 label = { Text("Online ($onlineCount)", style = MaterialTheme.typography.labelMedium) },
                 modifier = Modifier.testTag("chip_online_people")
-            )
-            FilterChip(
-                selected = false,
-                onClick = { showCallHistory = true },
-                leadingIcon = { Icon(Icons.Outlined.History, null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Calls", style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier.testTag("chip_call_history")
-            )
-            FilterChip(
-                selected = false,
-                onClick = {
-                    viewModel.loadStarredMessages()
-                    showStarred = true
-                },
-                leadingIcon = { Icon(Icons.Outlined.StarBorder, null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Starred", style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier.testTag("chip_starred")
-            )
-            FilterChip(
-                selected = false,
-                onClick = { showBroadcast = true },
-                leadingIcon = { Icon(Icons.Outlined.Campaign, null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Broadcast", style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier.testTag("chip_broadcast")
-            )
-            FilterChip(
-                selected = false,
-                onClick = { showJoinGroup = true },
-                leadingIcon = { Icon(Icons.Outlined.Key, null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Join", style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier.testTag("chip_join_group")
             )
             if (hiddenCount > 0 || showHiddenFolder) {
                 FilterChip(

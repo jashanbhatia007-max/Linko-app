@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,6 +34,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.BatteryChargingFull
@@ -63,6 +65,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -113,8 +116,12 @@ fun SettingsScreen(
     onToggleDarkTheme: (Boolean) -> Unit,
     onOpenQr: () -> Unit,
     onSignOut: () -> Unit,
-    onOpenConversation: (String) -> Unit = {}
+    onOpenConversation: (String) -> Unit = {},
+    onBack: (() -> Unit)? = null
 ) {
+    if (onBack != null) {
+        BackHandler { onBack() }
+    }
     val c = LinkoThemeTokens.colors
     val context = LocalContext.current
     val profile by viewModel.profile.collectAsState()
@@ -207,9 +214,27 @@ fun SettingsScreen(
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column {
-            Text("Settings", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
-            LinkoEyebrow(text = "Identity · Security · Calls")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (onBack != null) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("settings_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back",
+                        tint = c.textPrimary
+                    )
+                }
+            }
+            Column {
+                Text("Settings", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
+                LinkoEyebrow(text = "Profile · Privacy · Calls")
+            }
         }
 
         // Profile Card

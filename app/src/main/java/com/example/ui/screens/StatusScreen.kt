@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
@@ -114,7 +115,10 @@ import kotlinx.coroutines.withContext
 private val STATUS_REACTIONS = listOf("❤️", "😂", "😮", "😢", "👏", "🔥")
 
 @Composable
-fun StatusScreen(viewModel: LinkoViewModel) {
+fun StatusScreen(
+    viewModel: LinkoViewModel,
+    onOpenSettings: () -> Unit = {}
+) {
     val c = LinkoThemeTokens.colors
     val myProfile by viewModel.profile.collectAsState()
     val statuses by viewModel.statuses.collectAsState()
@@ -147,16 +151,27 @@ fun StatusScreen(viewModel: LinkoViewModel) {
                 Text("Status", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
                 LinkoEyebrow(text = "24h ephemeral · contacts only")
             }
-            Button(
-                onClick = { showComposer = true },
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                modifier = Modifier.testTag("new_status_button")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Post", style = MaterialTheme.typography.labelLarge)
+                Button(
+                    onClick = { showComposer = true },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.testTag("new_status_button")
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Post", style = MaterialTheme.typography.labelLarge)
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("open_settings_button")
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = c.textPrimary)
+                }
             }
         }
 

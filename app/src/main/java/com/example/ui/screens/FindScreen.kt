@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,7 +54,8 @@ import com.example.ui.theme.SignalGreen
 fun FindScreen(
     viewModel: LinkoViewModel,
     onOpenQr: () -> Unit,
-    onOpenConversation: (String) -> Unit
+    onOpenConversation: (String) -> Unit,
+    onOpenSettings: () -> Unit = {}
 ) {
     val c = LinkoThemeTokens.colors
     val myProfile by viewModel.profile.collectAsState()
@@ -81,8 +83,13 @@ fun FindScreen(
                 Text("Find", style = MaterialTheme.typography.headlineMedium, color = c.textPrimary)
                 LinkoEyebrow(text = "Global exact lookup")
             }
-            IconButton(onClick = onOpenQr, modifier = Modifier.testTag("find_qr_button")) {
-                Icon(Icons.Outlined.QrCode2, contentDescription = "Scan or show QR", tint = c.textPrimary)
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(onClick = onOpenQr, modifier = Modifier.testTag("find_qr_button")) {
+                    Icon(Icons.Outlined.QrCode2, contentDescription = "Scan or show QR", tint = c.textPrimary)
+                }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("open_settings_button")) {
+                    Icon(Icons.Outlined.Settings, contentDescription = "Settings", tint = c.textPrimary)
+                }
             }
         }
 

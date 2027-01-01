@@ -378,6 +378,7 @@ private fun MainLinkoShell(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var currentTab by remember { mutableIntStateOf(0) }
+    var showSettings by remember { mutableStateOf(false) }
     var showQrModal by remember { mutableStateOf(false) }
     var lockInitialized by remember { mutableStateOf(false) }
     var isAppLocked by remember { mutableStateOf(false) }
@@ -445,6 +446,7 @@ private fun MainLinkoShell(
 
     LaunchedEffect(openConversationId) {
         if (!openConversationId.isNullOrBlank()) {
+            showSettings = false
             currentTab = 0
             viewModel.openConversation(openConversationId)
             onOpenConversationConsumed()
@@ -453,7 +455,12 @@ private fun MainLinkoShell(
 
     LaunchedEffect(openTab) {
         if (openTab != null) {
-            currentTab = openTab.coerceIn(0, 4)
+            if (openTab == 4) {
+                showSettings = true
+            } else {
+                showSettings = false
+                currentTab = openTab.coerceIn(0, 3)
+            }
             onOpenTabConsumed()
         }
     }
@@ -490,6 +497,35 @@ private fun MainLinkoShell(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 84.dp, start = 16.dp, end = 16.dp)
             )
+        } else if (showSettings) {
+            Scaffold(
+                containerColor = c.canvas,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    SettingsScreen(
+                        viewModel = viewModel,
+                        darkTheme = darkTheme,
+                        onToggleDarkTheme = onToggleDarkTheme,
+                        onOpenQr = { showQrModal = true },
+                        onSignOut = {
+                            showSettings = false
+                            onSignOut()
+                        },
+                        onOpenConversation = { id ->
+                            showSettings = false
+                            currentTab = 0
+                            viewModel.openConversation(id)
+                        },
+                        onBack = { showSettings = false }
+                    )
+                }
+            }
         } else {
             Scaffold(
                 containerColor = c.canvas,
@@ -504,8 +540,7 @@ private fun MainLinkoShell(
                             Triple("Chats", Icons.Filled.ChatBubble, Icons.Outlined.ChatBubbleOutline),
                             Triple("Status", Icons.Filled.RadioButtonChecked, Icons.Outlined.RadioButtonChecked),
                             Triple("Events", Icons.Filled.Event, Icons.Outlined.Event),
-                            Triple("Find", Icons.Filled.Search, Icons.Outlined.Search),
-                            Triple("Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
+                            Triple("Find", Icons.Filled.Search, Icons.Outlined.Search)
                         )
                         tabs.forEachIndexed { idx, (label, filled, outlined) ->
                             val selected = currentTab == idx
@@ -542,28 +577,25 @@ private fun MainLinkoShell(
                             viewModel = viewModel,
                             onOpenConversation = { id -> viewModel.openConversation(id) },
                             onOpenQr = { showQrModal = true },
-                            onOpenFind = { currentTab = 3 }
+                            onOpenFind = { currentTab = 3 },
+                            onOpenSettings = { showSettings = true }
                         )
-                        1 -> StatusScreen(viewModel = viewModel)
-                        2 -> EventsScreen(viewModel = viewModel)
+                        1 -> StatusScreen(
+                            viewModel = viewModel,
+                            onOpenSettings = { showSettings = true }
+                        )
+                        2 -> EventsScreen(
+                            viewModel = viewModel,
+                            onOpenSettings = { showSettings = true }
+                        )
                         3 -> FindScreen(
                             viewModel = viewModel,
                             onOpenQr = { showQrModal = true },
                             onOpenConversation = { id ->
                                 currentTab = 0
                                 viewModel.openConversation(id)
-                            }
-                        )
-                        4 -> SettingsScreen(
-                            viewModel = viewModel,
-                            darkTheme = darkTheme,
-                            onToggleDarkTheme = onToggleDarkTheme,
-                            onOpenQr = { showQrModal = true },
-                            onSignOut = onSignOut,
-                            onOpenConversation = { id ->
-                                currentTab = 0
-                                viewModel.openConversation(id)
-                            }
+                            },
+                            onOpenSettings = { showSettings = true }
                         )
                     }
                 }

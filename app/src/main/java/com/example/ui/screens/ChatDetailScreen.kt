@@ -12,6 +12,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -21,6 +28,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,6 +85,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
@@ -234,6 +243,10 @@ fun ChatDetailScreen(
     var currentSearchMatchPos by remember { mutableIntStateOf(0) }
     var showMenu by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
+    var attachTab by remember { mutableIntStateOf(0) } // 0 = Basics, 1 = More
+    BackHandler(enabled = showAttachMenu) {
+        if (attachTab == 1) attachTab = 0 else showAttachMenu = false
+    }
     var showGroupInfo by remember { mutableStateOf(false) }
     var showCreatePoll by remember { mutableStateOf(false) }
     var showMediaGallery by remember { mutableStateOf(false) }
@@ -1676,111 +1689,218 @@ fun ChatDetailScreen(
                             onDismiss = { viewModel.clearSmartReplies() }
                         )
                     }
+                    AnimatedVisibility(
+                        visible = showAttachMenu,
+                        enter = expandVertically(animationSpec = spring(stiffness = 500f)) + fadeIn(),
+                        exit = shrinkVertically(animationSpec = spring(stiffness = 500f)) + fadeOut()
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("attach_tray"),
+                            shape = RoundedCornerShape(20.dp),
+                            color = c.surface,
+                            border = BorderStroke(1.dp, c.border)
+                        ) {
+                            if (attachTab == 0) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AttachTrayTile(
+                                        icon = Icons.Outlined.Image,
+                                        label = "Photo",
+                                        tint = c.accent,
+                                        containerColor = c.accentSoft,
+                                        tag = "attach_photo",
+                                        onClick = {
+                                            showAttachMenu = false
+                                            pendingPhotoViewOnce = false
+                                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        }
+                                    )
+                                    AttachTrayTile(
+                                        icon = Icons.Outlined.CameraAlt,
+                                        label = "Camera",
+                                        tint = c.textPrimary,
+                                        containerColor = c.surfaceHigh,
+                                        tag = "attach_camera",
+                                        onClick = {
+                                            showAttachMenu = false
+                                            pendingPhotoViewOnce = false
+                                            cameraCapture.launch(null)
+                                        }
+                                    )
+                                    AttachTrayTile(
+                                        icon = Icons.Outlined.Videocam,
+                                        label = "Video",
+                                        tint = c.textPrimary,
+                                        containerColor = c.surfaceHigh,
+                                        tag = "attach_video",
+                                        onClick = {
+                                            showAttachMenu = false
+                                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                        }
+                                    )
+                                    AttachTrayTile(
+                                        icon = Icons.AutoMirrored.Outlined.InsertDriveFile,
+                                        label = "File",
+                                        tint = c.textPrimary,
+                                        containerColor = c.surfaceHigh,
+                                        tag = "attach_file",
+                                        onClick = {
+                                            showAttachMenu = false
+                                            filePicker.launch(arrayOf("*/*"))
+                                        }
+                                    )
+                                    AttachTrayTile(
+                                        icon = Icons.Outlined.MoreHoriz,
+                                        label = "More",
+                                        tint = c.textPrimary,
+                                        containerColor = c.canvas,
+                                        borderColor = c.border,
+                                        tag = "attach_more_tab",
+                                        onClick = { attachTab = 1 }
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AttachTrayTile(
+                                        icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                                        label = "Back",
+                                        tint = c.textSecondary,
+                                        containerColor = c.canvas,
+                                        borderColor = c.border,
+                                        tag = "attach_back_tab",
+                                        onClick = { attachTab = 0 }
+                                    )
+                                    AttachTrayTile(
+                                        icon = Icons.Outlined.VisibilityOff,
+                                        label = "View Once",
+                                        tint = c.accent,
+                                        containerColor = c.accentSoft,
+                                        tag = "attach_view_once",
+                                        onClick = {
+                                            showAttachMenu = false
+                                            attachTab = 0
+                                            pendingPhotoViewOnce = true
+                                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        }
+                                    )
+                                    AttachTrayTile(
+                                        icon = Icons.Outlined.LocationOn,
+                                        label = "Location",
+                                        tint = SignalGreen,
+                                        containerColor = SignalGreen.copy(alpha = 0.14f),
+                                        tag = "attach_location",
+                                        onClick = {
+                                            showAttachMenu = false
+                                            attachTab = 0
+                                            val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                            val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                            if (hasFine || hasCoarse) sendLocationNow()
+                                            else locationPermission.launch(
+                                                arrayOf(
+                                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                                )
+                                            )
+                                        }
+                                    )
+                                    AttachTrayTile(
+                                        icon = Icons.Outlined.Schedule,
+                                        label = "Schedule",
+                                        tint = c.textPrimary,
+                                        containerColor = c.surfaceHigh,
+                                        tag = "attach_schedule",
+                                        onClick = {
+                                            showAttachMenu = false
+                                            attachTab = 0
+                                            showScheduleMsgDialog = true
+                                        }
+                                    )
+                                    AttachTrayTile(
+                                        icon = Icons.Outlined.Event,
+                                        label = "Event",
+                                        tint = c.textPrimary,
+                                        containerColor = c.surfaceHigh,
+                                        tag = "attach_event",
+                                        onClick = {
+                                            showAttachMenu = false
+                                            attachTab = 0
+                                            showPickEventDialog = true
+                                        }
+                                    )
+                                    AttachTrayTile(
+                                        icon = Icons.Outlined.Casino,
+                                        label = "Fun",
+                                        tint = c.textPrimary,
+                                        containerColor = c.surfaceHigh,
+                                        tag = "attach_fun",
+                                        onClick = {
+                                            showAttachMenu = false
+                                            attachTab = 0
+                                            showFunTools = true
+                                        }
+                                    )
+                                    if (conv.type == "group") {
+                                        AttachTrayTile(
+                                            icon = Icons.Outlined.Poll,
+                                            label = "Poll",
+                                            tint = c.textPrimary,
+                                            containerColor = c.surfaceHigh,
+                                            tag = "attach_poll",
+                                            onClick = {
+                                                showAttachMenu = false
+                                                attachTab = 0
+                                                showCreatePoll = true
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box {
-                            IconButton(onClick = { showAttachMenu = true }, modifier = Modifier.testTag("attach_button")) {
-                                Icon(Icons.Outlined.Add, contentDescription = "Attach", tint = c.textPrimary)
-                            }
-                            DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Photo") },
-                                    leadingIcon = { Icon(Icons.Outlined.Image, null) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        pendingPhotoViewOnce = false
-                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("View-Once Photo") },
-                                    leadingIcon = { Icon(Icons.Outlined.VisibilityOff, null) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        pendingPhotoViewOnce = true
-                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Camera Capture") },
-                                    leadingIcon = { Icon(Icons.Outlined.CameraAlt, null) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        pendingPhotoViewOnce = false
-                                        cameraCapture.launch(null)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Video") },
-                                    leadingIcon = { Icon(Icons.Outlined.Videocam, null) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Document / File") },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        filePicker.launch(arrayOf("*/*"))
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Share Location") },
-                                    leadingIcon = { Icon(Icons.Outlined.LocationOn, null) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                                        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                                        if (hasFine || hasCoarse) sendLocationNow()
-                                        else locationPermission.launch(
-                                            arrayOf(
-                                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                                Manifest.permission.ACCESS_COARSE_LOCATION
-                                            )
-                                        )
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Schedule Message") },
-                                    leadingIcon = { Icon(Icons.Outlined.Schedule, null) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showScheduleMsgDialog = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Send Event") },
-                                    leadingIcon = { Icon(Icons.Outlined.Event, null) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showPickEventDialog = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Fun Tools") },
-                                    leadingIcon = { Icon(Icons.Outlined.Casino, null) },
-                                    onClick = {
-                                        showAttachMenu = false
-                                        showFunTools = true
-                                    }
-                                )
-                                if (conv.type == "group") {
-                                    DropdownMenuItem(
-                                        text = { Text("Poll") },
-                                        leadingIcon = { Icon(Icons.Outlined.Poll, null) },
-                                        onClick = {
-                                            showAttachMenu = false
-                                            showCreatePoll = true
-                                        }
-                                    )
+                        val attachRotation by animateFloatAsState(
+                            targetValue = if (showAttachMenu) 45f else 0f,
+                            animationSpec = spring(stiffness = 500f),
+                            label = "attach_icon_rotation"
+                        )
+                        IconButton(
+                            onClick = {
+                                if (showAttachMenu) {
+                                    showAttachMenu = false
+                                    attachTab = 0
+                                } else {
+                                    attachTab = 0
+                                    showAttachMenu = true
                                 }
-                            }
+                            },
+                            modifier = Modifier.testTag("attach_button")
+                        ) {
+                            Icon(
+                                Icons.Outlined.Add,
+                                contentDescription = if (showAttachMenu) "Close attachments" else "Attach",
+                                tint = if (showAttachMenu) c.accent else c.textPrimary,
+                                modifier = Modifier.rotate(attachRotation)
+                            )
                         }
 
                         OutlinedTextField(
@@ -2642,3 +2762,50 @@ private fun GroupInfoDialog(
         )
     }
 }
+
+@Composable
+private fun AttachTrayTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    containerColor: Color,
+    tag: String,
+    borderColor: Color? = null,
+    onClick: () -> Unit
+) {
+    val c = LinkoThemeTokens.colors
+    Column(
+        modifier = Modifier
+            .width(62.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            modifier = Modifier.size(48.dp),
+            shape = CircleShape,
+            color = containerColor,
+            border = borderColor?.let { BorderStroke(1.dp, it) }
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = c.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
