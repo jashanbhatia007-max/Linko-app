@@ -208,6 +208,9 @@ service cloud.firestore {
         (!('mediaMime' in data) || (data.mediaMime is string && data.mediaMime.size() <= 80)) &&
         (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 120)) &&
         (!('mediaSizeBytes' in data) || (data.mediaSizeBytes is int && data.mediaSizeBytes >= 0 && data.mediaSizeBytes <= 104857600)) &&
+        (!('hasMusic' in data) || data.hasMusic is bool) &&
+        (!('musicTitle' in data) || (data.musicTitle is string && data.musicTitle.size() <= 80)) &&
+        (!('musicDurationMs' in data) || (data.musicDurationMs is int && data.musicDurationMs >= 0 && data.musicDurationMs <= 35000)) &&
         isValidTimestamp(data.createdAt) &&
         data.expiresAt is timestamp;
     }
@@ -235,8 +238,36 @@ service cloud.firestore {
         data.conversationId is string && data.conversationId.size() <= 128 &&
         (!('offerSdp' in data) || (data.offerSdp is string && data.offerSdp.size() <= 20000)) &&
         (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 20000)) &&
+        (!('lastReactionEmoji' in data) || (data.lastReactionEmoji is string && data.lastReactionEmoji.size() <= 16)) &&
+        (!('lastReactionBy' in data) || (data.lastReactionBy is string && data.lastReactionBy.size() <= 128)) &&
+        (!('lastReactionAt' in data) || isValidTimestamp(data.lastReactionAt)) &&
+        (!('videoUpgradeState' in data) || data.videoUpgradeState in ['none', 'requested', 'accepted', 'declined']) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGroupCall(data) {
+      return data.conversationId is string && data.conversationId.size() >= 1 && data.conversationId.size() <= 128 &&
+        isBoundedStringList(data.memberUids, 50) && data.memberUids.size() >= 1 &&
+        isBoundedStringList(data.participantUids, 6) &&
+        (!('participantMeta' in data) || data.participantMeta is map) &&
+        data.callType in ['voice', 'video'] &&
+        data.status in ['active', 'ended'] &&
+        data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+        (!('lastReactionEmoji' in data) || (data.lastReactionEmoji is string && data.lastReactionEmoji.size() <= 16)) &&
+        (!('lastReactionBy' in data) || (data.lastReactionBy is string && data.lastReactionBy.size() <= 128)) &&
+        (!('lastReactionAt' in data) || isValidTimestamp(data.lastReactionAt)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGroupSignal(data) {
+      return data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128 &&
+        data.toUid is string && data.toUid.size() >= 1 && data.toUid.size() <= 128 &&
+        isBoundedStringList(data.memberUids, 50) && data.memberUids.size() >= 1 &&
+        data.signalType in ['offer', 'answer', 'ice'] &&
+        data.payload is string && data.payload.size() >= 1 && data.payload.size() <= 24000 &&
+        isValidTimestamp(data.createdAt);
     }
 
     function isValidCandidate(data) {
@@ -477,7 +508,7 @@ service cloud.firestore {
         incoming().authorUid == request.auth.uid &&
         request.auth.uid in incoming().viewerIds &&
         incoming().keys().hasAll(['authorUid', 'authorName', 'authorHandle', 'authorColor', 'viewerIds', 'statusType', 'text', 'bgColor', 'createdAt', 'expiresAt']) &&
-        incoming().keys().hasOnly(['authorUid', 'authorName', 'authorHandle', 'authorColor', 'viewerIds', 'statusType', 'text', 'bgColor', 'mediaBase64', 'mediaChunkCount', 'mediaMime', 'mediaName', 'mediaSizeBytes', 'createdAt', 'expiresAt']) &&
+        incoming().keys().hasOnly(['authorUid', 'authorName', 'authorHandle', 'authorColor', 'viewerIds', 'statusType', 'text', 'bgColor', 'mediaBase64', 'mediaChunkCount', 'mediaMime', 'mediaName', 'mediaSizeBytes', 'hasMusic', 'musicTitle', 'musicDurationMs', 'createdAt', 'expiresAt']) &&
         isValidStatus(incoming());
       allow update: if isSignedIn() &&
         isValidId(statusId) &&
@@ -502,6 +533,25 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(statusId) && isValidId(chunkId) && existing().authorUid == request.auth.uid;
       }
 
+      match /audio/{audioId} {
+        allow get: if isSignedIn() && isValidId(statusId) && isValidId(audioId) && request.auth.uid in existing().viewerIds;
+        allow list: if isSignedIn() && request.auth.uid in existing().viewerIds;
+        allow create, update: if isSignedIn() &&
+          isValidId(statusId) &&
+          isValidId(audioId) &&
+          incoming().authorUid == request.auth.uid &&
+          request.auth.uid in incoming().viewerIds &&
+          isBoundedStringList(incoming().viewerIds, 200) &&
+          incoming().keys().hasAll(['authorUid', 'viewerIds', 'title', 'audioBase64', 'mimeType', 'durationMs', 'createdAt']) &&
+          incoming().keys().hasOnly(['authorUid', 'viewerIds', 'title', 'audioBase64', 'mimeType', 'durationMs', 'createdAt']) &&
+          incoming().title is string && incoming().title.size() <= 80 &&
+          incoming().audioBase64 is string && incoming().audioBase64.size() >= 100 && incoming().audioBase64.size() <= 700000 &&
+          incoming().mimeType is string && incoming().mimeType.size() <= 40 &&
+          incoming().durationMs is int && incoming().durationMs >= 1000 && incoming().durationMs <= 35000 &&
+          isValidTimestamp(incoming().createdAt);
+        allow delete: if isSignedIn() && isValidId(statusId) && isValidId(audioId) && existing().authorUid == request.auth.uid;
+      }
+
       match /views/{viewerUid} {
         allow get: if isSignedIn() && isValidId(statusId) && isValidId(viewerUid) &&
           (viewerUid == request.auth.uid || existing().authorUid == request.auth.uid);
@@ -514,6 +564,7 @@ service cloud.firestore {
           incoming().viewerName is string && incoming().viewerName.size() <= 50 &&
           incoming().viewerHandle is string && incoming().viewerHandle.size() <= 30 &&
           isValidColor(incoming().viewerColor) &&
+          (!('reactionEmoji' in incoming()) || (incoming().reactionEmoji is string && incoming().reactionEmoji.size() <= 16)) &&
           isValidTimestamp(incoming().viewedAt);
         allow delete: if isSignedIn() && isValidId(statusId) && isValidId(viewerUid) &&
           (existing().viewerUid == request.auth.uid || existing().authorUid == request.auth.uid);
@@ -580,7 +631,7 @@ service cloud.firestore {
         incoming().callerUid == request.auth.uid &&
         request.auth.uid in incoming().memberUids &&
         incoming().keys().hasAll(['callerUid', 'callerName', 'callerHandle', 'callerColor', 'calleeUid', 'calleeName', 'calleeHandle', 'calleeColor', 'memberUids', 'callType', 'status', 'conversationId', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['callerUid', 'callerName', 'callerHandle', 'callerColor', 'calleeUid', 'calleeName', 'calleeHandle', 'calleeColor', 'memberUids', 'callType', 'status', 'conversationId', 'offerSdp', 'answerSdp', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['callerUid', 'callerName', 'callerHandle', 'callerColor', 'calleeUid', 'calleeName', 'calleeHandle', 'calleeColor', 'memberUids', 'callType', 'status', 'conversationId', 'offerSdp', 'answerSdp', 'lastReactionEmoji', 'lastReactionBy', 'lastReactionAt', 'videoUpgradeState', 'createdAt', 'updatedAt']) &&
         isValidCall(incoming());
       allow update: if isSignedIn() &&
         isValidId(callId) &&
@@ -589,7 +640,7 @@ service cloud.firestore {
         incoming().callerUid == existing().callerUid &&
         incoming().calleeUid == existing().calleeUid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offerSdp', 'answerSdp', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'callType', 'offerSdp', 'answerSdp', 'lastReactionEmoji', 'lastReactionBy', 'lastReactionAt', 'videoUpgradeState', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(callId) && request.auth.uid in existing().memberUids;
 
       match /candidates/{candidateId} {
@@ -604,6 +655,45 @@ service cloud.firestore {
           incoming().keys().hasOnly(['senderUid', 'memberUids', 'sdpMid', 'sdpMLineIndex', 'candidate', 'createdAt']) &&
           isValidCandidate(incoming());
         allow delete: if isSignedIn() && isValidId(callId) && isValidId(candidateId) && request.auth.uid in existing().memberUids;
+      }
+    }
+
+    // --- 16. /groupCalls/{roomId} (up to 6 participants WebRTC mesh) ---
+    match /groupCalls/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId) && (
+        resource == null ||
+        request.auth.uid in existing().memberUids
+      );
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+      allow create: if isSignedIn() &&
+        isValidId(roomId) &&
+        incoming().hostUid == request.auth.uid &&
+        request.auth.uid in incoming().memberUids &&
+        request.auth.uid in incoming().participantUids &&
+        incoming().keys().hasAll(['conversationId', 'memberUids', 'participantUids', 'callType', 'status', 'hostUid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['conversationId', 'memberUids', 'participantUids', 'participantMeta', 'callType', 'status', 'hostUid', 'lastReactionEmoji', 'lastReactionBy', 'lastReactionAt', 'createdAt', 'updatedAt']) &&
+        isValidGroupCall(incoming());
+      allow update: if isSignedIn() &&
+        isValidId(roomId) &&
+        isValidGroupCall(incoming()) &&
+        request.auth.uid in existing().memberUids &&
+        incoming().conversationId == existing().conversationId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'participantUids', 'participantMeta', 'callType', 'status', 'hostUid', 'lastReactionEmoji', 'lastReactionBy', 'lastReactionAt', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(roomId) && request.auth.uid in existing().memberUids;
+
+      match /signals/{signalId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(signalId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+          isValidId(roomId) &&
+          isValidId(signalId) &&
+          incoming().fromUid == request.auth.uid &&
+          request.auth.uid in incoming().memberUids &&
+          incoming().keys().hasAll(['fromUid', 'toUid', 'memberUids', 'signalType', 'payload', 'createdAt']) &&
+          incoming().keys().hasOnly(['fromUid', 'toUid', 'memberUids', 'signalType', 'payload', 'createdAt']) &&
+          isValidGroupSignal(incoming());
+        allow delete: if isSignedIn() && isValidId(roomId) && isValidId(signalId) && request.auth.uid in existing().memberUids;
       }
     }
   }

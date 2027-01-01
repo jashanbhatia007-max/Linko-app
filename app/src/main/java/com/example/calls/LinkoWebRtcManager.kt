@@ -320,6 +320,34 @@ class LinkoWebRtcManager(
         localVideoTrack?.setEnabled(enabled)
     }
 
+    /** Queries WebRTC stats for the active candidate-pair round-trip latency in milliseconds. */
+    fun pollRttMs(onResult: (Long?) -> Unit) {
+        val pc = peerConnection ?: run {
+            postMain { onResult(null) }
+            return
+        }
+        try {
+            pc.getStats { report ->
+                var foundRttMs: Long? = null
+                report.statsMap.values.forEach { stats ->
+                    if (stats.type == "candidate-pair") {
+                        val state = stats.members["state"]?.toString()
+                        val nominated = stats.members["nominated"] as? Boolean ?: false
+                        if (state == "succeeded" || nominated) {
+                            val rttSec = (stats.members["currentRoundTripTime"] as? Number)?.toDouble()
+                            if (rttSec != null && rttSec >= 0.0) {
+                                foundRttMs = (rttSec * 1000.0).toLong()
+                            }
+                        }
+                    }
+                }
+                postMain { onResult(foundRttMs) }
+            }
+        } catch (_: Exception) {
+            postMain { onResult(null) }
+        }
+    }
+
     fun release() {
         if (isReleased) return
         isReleased = true

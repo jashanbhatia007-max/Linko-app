@@ -13,6 +13,8 @@ import com.example.data.AppUpdateConfig
 import com.example.data.ChatMessage
 import com.example.data.CompressedMedia
 import com.example.data.Conversation
+import com.example.data.GroupCallRoom
+import com.example.data.GroupCallSignal
 import com.example.data.IncomingCall
 import com.example.data.LinkoChatRepository
 import com.example.data.LinkoPreferences
@@ -87,6 +89,25 @@ class LinkoViewModel(
 
     private val _activeCall = MutableStateFlow<IncomingCall?>(null)
     val activeCall: StateFlow<IncomingCall?> = _activeCall.asStateFlow()
+
+    private val _activeGroupRoom = MutableStateFlow<GroupCallRoom?>(null)
+    val activeGroupRoom: StateFlow<GroupCallRoom?> = _activeGroupRoom.asStateFlow()
+
+    private val _observedGroupRoom = MutableStateFlow<GroupCallRoom?>(null)
+    val observedGroupRoom: StateFlow<GroupCallRoom?> = _observedGroupRoom.asStateFlow()
+
+    private val _groupSignals = MutableStateFlow<List<GroupCallSignal>>(emptyList())
+    val groupSignals: StateFlow<List<GroupCallSignal>> = _groupSignals.asStateFlow()
+
+    private val _smartReplyState = MutableStateFlow<com.example.ai.SmartReplyUiState>(com.example.ai.SmartReplyUiState.Idle)
+    val smartReplyState: StateFlow<com.example.ai.SmartReplyUiState> = _smartReplyState.asStateFlow()
+
+    private val _chatSummaryState = MutableStateFlow<com.example.ai.ChatSummaryUiState>(com.example.ai.ChatSummaryUiState.Idle)
+    val chatSummaryState: StateFlow<com.example.ai.ChatSummaryUiState> = _chatSummaryState.asStateFlow()
+
+    private var groupRoomJob: Job? = null
+    private var observedGroupRoomJob: Job? = null
+    private var groupSignalsJob: Job? = null
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -172,6 +193,18 @@ class LinkoViewModel(
     val contactRingtones: StateFlow<Map<String, String>> = prefs.contactRingtones
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
+    val aiHelpersEnabled: StateFlow<Boolean> = prefs.aiHelpersEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val chatWallpaperOverrides: StateFlow<Map<String, String>> = prefs.chatWallpaperOverrides
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val globalWallpaperPhotoPath: StateFlow<String> = prefs.globalWallpaperPhotoPath
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    val globalWallpaperDim: StateFlow<Float> = prefs.globalWallpaperDim
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.58f)
+
     private val drafts = mutableMapOf<String, String>()
 
     fun getDraft(convId: String): String = drafts[convId].orEmpty()
@@ -189,6 +222,167 @@ class LinkoViewModel(
             prefs.setChatWallpaper(wallpaperId)
             _snackbarMessage.value = "Chat wallpaper updated"
         }
+    }
+
+    fun setChatWallpaperOverride(conversationId: String, presetId: String, photoPath: String = "", dimAlpha: Float = 0.58f) {
+        viewModelScope.launch {
+            if (presetId.isBlank() && photoPath.isBlank()) {
+                prefs.setChatWallpaperOverride(conversationId, "")
+            } else {
+                prefs.setChatWallpaperOverride(conversationId, "$presetId|$photoPath|$dimAlpha")
+            }
+            _snackbarMessage.value = "Chat wallpaper saved for this chat"
+        }
+    }
+
+    fun setGlobalWallpaperPhoto(photoPath: String, dimAlpha: Float) {
+        viewModelScope.launch {
+            prefs.setGlobalWallpaperPhoto(photoPath, dimAlpha)
+            _snackbarMessage.value = "Custom photo wallpaper applied"
+        }
+    }
+
+    fun setAiHelpersEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setAiHelpersEnabled(enabled)
+            if (!enabled) {
+                _smartReplyState.value = com.example.ai.SmartReplyUiState.Idle
+                _chatSummaryState.value = com.example.ai.ChatSummaryUiState.Idle
+            }
+        }
+    }
+
+    // --- Smart AI Replies & Chat Summaries ---
+    private fun buildTranscriptLines(conv: Conversation, limit: Int): List<com.example.ai.ChatTranscriptLine> {
+        val msgs = _activeMessages.value.filter { !it.deleted && it.messageType == "text" }.takeLast(limit)
+        val dec = _decryptedMap.value
+        return msgs.mapNotNull { m ->
+            val text = dec[m.id]?.trim().orEmpty()
+            if (text.isBlank()) null
+            else {
+                val label = if (m.senderUid == uid) "Me" else m.senderName.ifBlank { conv.displayTitle(uid) }
+                com.example.ai.ChatTranscriptLine(label, text)
+            }
+        }
+    }
+
+    fun requestSmartReplies(conv: Conversation) {
+        if (!aiHelpersEnabled.value) return
+        val lines = buildTranscriptLines(conv, 12)
+        if (lines.isEmpty()) {
+            _smartReplyState.value = com.example.ai.SmartReplyUiState.Error("Need at least one text message.")
+            return
+        }
+        _smartReplyState.value = com.example.ai.SmartReplyUiState.Loading
+        viewModelScope.launch {
+            com.example.ai.LinkoAiAssistant.suggestReplies(lines, conv.displayTitle(uid))
+                .onSuccess { list ->
+                    _smartReplyState.value = com.example.ai.SmartReplyUiState.Ready(list)
+                }
+                .onFailure { err ->
+                    _smartReplyState.value = com.example.ai.SmartReplyUiState.Error(
+                        err.localizedMessage ?: "Could not generate suggestions."
+                    )
+                }
+        }
+    }
+
+    fun clearSmartReplies() {
+        _smartReplyState.value = com.example.ai.SmartReplyUiState.Idle
+    }
+
+    fun requestChatSummary(conv: Conversation) {
+        if (!aiHelpersEnabled.value) return
+        val lines = buildTranscriptLines(conv, 45)
+        if (lines.isEmpty()) {
+            _chatSummaryState.value = com.example.ai.ChatSummaryUiState.Error("No text messages to summarize yet.")
+            return
+        }
+        _chatSummaryState.value = com.example.ai.ChatSummaryUiState.Loading
+        viewModelScope.launch {
+            com.example.ai.LinkoAiAssistant.summarizeChat(lines, conv.displayTitle(uid))
+                .onSuccess { summary ->
+                    _chatSummaryState.value = com.example.ai.ChatSummaryUiState.Ready(summary)
+                }
+                .onFailure { err ->
+                    _chatSummaryState.value = com.example.ai.ChatSummaryUiState.Error(
+                        err.localizedMessage ?: "Could not summarize this chat."
+                    )
+                }
+        }
+    }
+
+    fun clearChatSummary() {
+        _chatSummaryState.value = com.example.ai.ChatSummaryUiState.Idle
+    }
+
+    // --- Group Audio & Video Calling Rooms ---
+    fun observeConversationGroupRoom(conversation: Conversation?) {
+        observedGroupRoomJob?.cancel()
+        _observedGroupRoom.value = null
+        if (conversation == null || conversation.type != "group") return
+        val roomId = "grp_${conversation.id}"
+        observedGroupRoomJob = viewModelScope.launch {
+            chatRepo.observeGroupCallRoom(roomId).collect { room ->
+                _observedGroupRoom.value = room?.takeIf { it.status == "active" && it.participantUids.isNotEmpty() }
+            }
+        }
+    }
+
+    fun startOrJoinGroupCall(conversation: Conversation, callType: String) {
+        val me = _profile.value ?: return
+        viewModelScope.launch {
+            chatRepo.startOrJoinGroupCall(conversation, me, callType)
+                .onSuccess { room ->
+                    _activeGroupRoom.value = room
+                    groupRoomJob?.cancel()
+                    groupRoomJob = viewModelScope.launch {
+                        chatRepo.observeGroupCallRoom(room.id).collect { updated ->
+                            if (updated == null || updated.status == "ended") {
+                                _activeGroupRoom.value = null
+                            } else {
+                                _activeGroupRoom.value = updated
+                            }
+                        }
+                    }
+                    groupSignalsJob?.cancel()
+                    groupSignalsJob = viewModelScope.launch {
+                        chatRepo.observeGroupSignals(room.id, uid).collect { sigs ->
+                            _groupSignals.value = sigs
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "Could not join room."
+                }
+        }
+    }
+
+    fun leaveGroupCall(roomId: String) {
+        groupRoomJob?.cancel()
+        groupSignalsJob?.cancel()
+        _activeGroupRoom.value = null
+        _groupSignals.value = emptyList()
+        viewModelScope.launch { chatRepo.leaveGroupCall(roomId, uid) }
+    }
+
+    fun updateGroupParticipantMeta(roomId: String, muted: Boolean, camOn: Boolean) {
+        val me = _profile.value ?: return
+        viewModelScope.launch {
+            chatRepo.updateGroupParticipantMeta(roomId, uid, me.displayName, me.avatarColor, muted, camOn)
+        }
+    }
+
+    fun sendGroupCallReaction(roomId: String, emoji: String) {
+        viewModelScope.launch { chatRepo.sendGroupCallReaction(roomId, emoji) }
+    }
+
+    fun sendGroupSignal(roomId: String, toUid: String, memberUids: List<String>, signalType: String, payload: String) {
+        viewModelScope.launch { chatRepo.sendGroupSignal(roomId, toUid, memberUids, signalType, payload) }
+    }
+
+    fun deleteGroupSignal(roomId: String, signalId: String) {
+        viewModelScope.launch { chatRepo.deleteGroupSignal(roomId, signalId) }
     }
 
     fun markViewOnceOpened(messageId: String) {
@@ -1411,14 +1605,33 @@ class LinkoViewModel(
         bgColor: String,
         media: CompressedMedia?,
         customViewerIds: List<String>? = null,
+        musicTitle: String = "",
+        musicBase64: String? = null,
+        musicMimeType: String = "audio/mp4",
+        musicDurationMs: Int = 0,
         onDone: () -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
         val me = _profile.value ?: return
         viewModelScope.launch {
-            chatRepo.postStatus(me, type, text, bgColor, media, customViewerIds)
+            chatRepo.postStatus(
+                me = me,
+                statusType = type,
+                text = text,
+                bgColor = bgColor,
+                media = media,
+                customViewerIds = customViewerIds,
+                musicTitle = musicTitle,
+                musicBase64 = musicBase64,
+                musicMimeType = musicMimeType,
+                musicDurationMs = musicDurationMs
+            )
                 .onSuccess {
-                    _snackbarMessage.value = "Status published · expires in 24h"
+                    _snackbarMessage.value = if (!musicBase64.isNullOrBlank()) {
+                        "Musical status published · expires in 24h"
+                    } else {
+                        "Status published · expires in 24h"
+                    }
                     onDone()
                 }
                 .onFailure {
@@ -1427,6 +1640,10 @@ class LinkoViewModel(
                     onError(msg)
                 }
         }
+    }
+
+    suspend fun fetchStatusAudioFile(status: StatusUpdate): java.io.File? {
+        return chatRepo.fetchStatusAudioFile(appContext, status)
     }
 
     fun postStatusVideoUri(
@@ -1461,10 +1678,10 @@ class LinkoViewModel(
         }
     }
 
-    fun recordStatusView(status: StatusUpdate) {
+    fun recordStatusView(status: StatusUpdate, reactionEmoji: String? = null) {
         val me = _profile.value ?: return
         if (status.authorUid == uid) return
-        viewModelScope.launch { chatRepo.recordStatusView(status, me) }
+        viewModelScope.launch { chatRepo.recordStatusView(status, me, reactionEmoji) }
     }
 
     fun observeStatusViews(status: StatusUpdate?) {

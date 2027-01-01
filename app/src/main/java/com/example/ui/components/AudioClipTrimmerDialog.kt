@@ -82,6 +82,8 @@ fun AudioClipTrimmerDialog(
     sourceUri: Uri,
     songTitle: String,
     initialTarget: ClipTarget = ClipTarget.BOTH,
+    showTargetSelector: Boolean = true,
+    customSaveLabel: String? = null,
     onApply: suspend (startMs: Long, endMs: Long, target: ClipTarget) -> String?,
     onDismiss: () -> Unit
 ) {
@@ -363,26 +365,28 @@ fun AudioClipTrimmerDialog(
                 }
 
                 // Apply Target selector
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(Icons.Outlined.MusicNote, null, tint = c.accent, modifier = Modifier.size(16.dp))
-                        Text("Apply this clip to:", style = MaterialTheme.typography.labelLarge, color = c.textPrimary)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ClipTarget.entries.forEach { target ->
-                            FilterChip(
-                                selected = selectedTarget == target,
-                                enabled = !saving,
-                                onClick = { selectedTarget = target },
-                                label = { Text(target.label, style = MaterialTheme.typography.labelMedium) },
-                                modifier = Modifier.weight(1f)
-                            )
+                if (showTargetSelector) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Outlined.MusicNote, null, tint = c.accent, modifier = Modifier.size(16.dp))
+                            Text("Apply this clip to:", style = MaterialTheme.typography.labelLarge, color = c.textPrimary)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ClipTarget.entries.forEach { target ->
+                                FilterChip(
+                                    selected = selectedTarget == target,
+                                    enabled = !saving,
+                                    onClick = { selectedTarget = target },
+                                    label = { Text(target.label, style = MaterialTheme.typography.labelMedium) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }
@@ -424,7 +428,7 @@ fun AudioClipTrimmerDialog(
                         Text("Cutting & Syncing Clip…")
                     } else {
                         Text(
-                            when (selectedTarget) {
+                            customSaveLabel ?: when (selectedTarget) {
                                 ClipTarget.BOTH -> "Save to Ringtone & Caller Tune"
                                 ClipTarget.RINGTONE -> "Save as Ringtone"
                                 ClipTarget.CALLER_TUNE -> "Save & Sync Caller Tune"

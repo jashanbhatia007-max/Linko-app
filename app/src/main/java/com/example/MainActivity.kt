@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.ai.configureAppCheck(this, intent)
         installCrashRecorder(applicationContext)
         val previousCrash = takeLastCrashReport(applicationContext)
         enableEdgeToEdge()
@@ -573,6 +574,18 @@ private fun MainLinkoShell(
 
         activeCall?.let { call ->
             CallOverlay(call = call, viewModel = viewModel)
+        }
+
+        val activeGroupRoom by viewModel.activeGroupRoom.collectAsState()
+        val allConvs by viewModel.conversations.collectAsState()
+        activeGroupRoom?.let { room ->
+            val roomTitle = allConvs.firstOrNull { it.id == room.conversationId }?.displayTitle(viewModel.uid)
+                ?: "Group Room"
+            com.example.ui.components.GroupCallOverlay(
+                room = room,
+                roomTitle = roomTitle,
+                viewModel = viewModel
+            )
         }
 
         if (isAppLocked) {

@@ -195,6 +195,9 @@ data class StatusUpdate(
     val mediaMime: String? = null,
     val mediaName: String? = null,
     val mediaSizeBytes: Int? = null,
+    val hasMusic: Boolean = false,
+    val musicTitle: String = "",
+    val musicDurationMs: Int = 0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     val expiresAt: Timestamp? = null
 ) {
@@ -203,6 +206,19 @@ data class StatusUpdate(
         return exp <= nowMs
     }
 }
+
+@Keep
+@IgnoreExtraProperties
+data class StatusAudioDoc(
+    @DocumentId val id: String = "",
+    val authorUid: String = "",
+    val viewerIds: List<String> = emptyList(),
+    val title: String = "",
+    val audioBase64: String = "",
+    val mimeType: String = "audio/mp4",
+    val durationMs: Int = 0,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -222,8 +238,42 @@ data class IncomingCall(
     val conversationId: String = "",
     val offerSdp: String? = null,
     val answerSdp: String? = null,
+    val lastReactionEmoji: String = "",
+    val lastReactionBy: String = "",
+    @ServerTimestamp val lastReactionAt: Timestamp? = null,
+    val videoUpgradeState: String = "none",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class GroupCallRoom(
+    @DocumentId val id: String = "",
+    val conversationId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val participantUids: List<String> = emptyList(),
+    val participantMeta: Map<String, Map<String, Any>> = emptyMap(),
+    val callType: String = "voice",
+    val status: String = "active",
+    val hostUid: String = "",
+    val lastReactionEmoji: String = "",
+    val lastReactionBy: String = "",
+    @ServerTimestamp val lastReactionAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class GroupCallSignal(
+    @DocumentId val id: String = "",
+    val fromUid: String = "",
+    val toUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    val signalType: String = "offer",
+    val payload: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 
 @Keep
@@ -257,6 +307,7 @@ data class StatusViewDoc(
     val viewerName: String = "",
     val viewerHandle: String = "",
     val viewerColor: String = "#EF4444",
+    val reactionEmoji: String = "",
     @ServerTimestamp val viewedAt: Timestamp? = null
 )
 

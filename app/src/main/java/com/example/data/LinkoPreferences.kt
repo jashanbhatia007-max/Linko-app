@@ -35,6 +35,10 @@ class LinkoPreferences(private val context: Context) {
     private val keyCustomCallerTunePath = stringPreferencesKey("custom_caller_tune_path")
     private val keyCustomCallerTuneName = stringPreferencesKey("custom_caller_tune_name")
     private val keyContactRingtonesJson = stringPreferencesKey("contact_ringtones_json")
+    private val keyAiHelpersEnabled = booleanPreferencesKey("ai_helpers_enabled")
+    private val keyChatWallpaperOverridesJson = stringPreferencesKey("chat_wallpaper_overrides_json")
+    private val keyGlobalWallpaperPhotoPath = stringPreferencesKey("global_wallpaper_photo_path")
+    private val keyGlobalWallpaperDim = androidx.datastore.preferences.core.floatPreferencesKey("global_wallpaper_dim")
 
     val darkTheme: Flow<Boolean> = context.linkoDataStore.data.map { prefs ->
         prefs[keyDarkTheme] ?: true
@@ -122,6 +126,22 @@ class LinkoPreferences(private val context: Context) {
 
     val contactRingtones: Flow<Map<String, String>> = context.linkoDataStore.data.map { prefs ->
         decodeStringMap(prefs[keyContactRingtonesJson])
+    }
+
+    val aiHelpersEnabled: Flow<Boolean> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyAiHelpersEnabled] ?: true
+    }
+
+    val chatWallpaperOverrides: Flow<Map<String, String>> = context.linkoDataStore.data.map { prefs ->
+        decodeStringMap(prefs[keyChatWallpaperOverridesJson])
+    }
+
+    val globalWallpaperPhotoPath: Flow<String> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyGlobalWallpaperPhotoPath] ?: ""
+    }
+
+    val globalWallpaperDim: Flow<Float> = context.linkoDataStore.data.map { prefs ->
+        prefs[keyGlobalWallpaperDim] ?: 0.58f
     }
 
     suspend fun setDarkTheme(enabled: Boolean) {
@@ -231,6 +251,28 @@ class LinkoPreferences(private val context: Context) {
             val clean = ringtoneId.trim()
             if (clean.isBlank()) map.remove(peerUid) else map[peerUid] = clean
             prefs[keyContactRingtonesJson] = encodeStringMap(map)
+        }
+    }
+
+    suspend fun setAiHelpersEnabled(enabled: Boolean) {
+        context.linkoDataStore.edit { it[keyAiHelpersEnabled] = enabled }
+    }
+
+    /** Encodes per-chat wallpaper spec as "presetId|photoPath|dimAlpha" or removes if blank. */
+    suspend fun setChatWallpaperOverride(conversationId: String, encodedSpec: String) {
+        if (conversationId.isBlank()) return
+        context.linkoDataStore.edit { prefs ->
+            val map = decodeStringMap(prefs[keyChatWallpaperOverridesJson]).toMutableMap()
+            if (encodedSpec.isBlank()) map.remove(conversationId) else map[conversationId] = encodedSpec
+            prefs[keyChatWallpaperOverridesJson] = encodeStringMap(map)
+        }
+    }
+
+    suspend fun setGlobalWallpaperPhoto(photoPath: String, dimAlpha: Float) {
+        context.linkoDataStore.edit {
+            it[keyGlobalWallpaperPhotoPath] = photoPath
+            it[keyGlobalWallpaperDim] = dimAlpha.coerceIn(0.25f, 0.90f)
+            if (photoPath.isNotBlank()) it[keyChatWallpaper] = "custom_photo"
         }
     }
 

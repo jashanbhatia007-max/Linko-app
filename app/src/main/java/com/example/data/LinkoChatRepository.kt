@@ -1181,7 +1181,11 @@ class LinkoChatRepository(
         text: String,
         bgColor: String,
         media: CompressedMedia? = null,
-        customViewerIds: List<String>? = null
+        customViewerIds: List<String>? = null,
+        musicTitle: String = "",
+        musicBase64: String? = null,
+        musicMimeType: String = "audio/mp4",
+        musicDurationMs: Int = 0
     ): Result<Unit> {
         return try {
             val uid = core.requireUserId()
@@ -1189,6 +1193,10 @@ class LinkoChatRepository(
             val baseViewers = customViewerIds ?: me.contactUids
             val viewers = (listOf(uid) + baseViewers).distinct().take(200)
             val expiresAt = Timestamp(Date(System.currentTimeMillis() + 24L * 60L * 60L * 1000L))
+            val hasMusic = !musicBase64.isNullOrBlank() && musicBase64.length in 100..700_000
+            val cleanMusicTitle = musicTitle.trim().take(80)
+            val safeDuration = musicDurationMs.coerceIn(1000, 35_000)
+
             val payload = mutableMapOf<String, Any?>(
                 "authorUid" to uid,
                 "authorName" to me.displayName,
@@ -1202,10 +1210,27 @@ class LinkoChatRepository(
                 "mediaMime" to media?.mimeType,
                 "mediaName" to media?.fileName?.take(120),
                 "mediaSizeBytes" to media?.sizeBytes,
+                "hasMusic" to if (hasMusic) true else null,
+                "musicTitle" to if (hasMusic) cleanMusicTitle else null,
+                "musicDurationMs" to if (hasMusic) safeDuration else null,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "expiresAt" to expiresAt
             ).filterValues { it != null }
             ref.set(payload).await()
+
+            if (hasMusic) {
+                ref.collection("audio").document("clip").set(
+                    mapOf(
+                        "authorUid" to uid,
+                        "viewerIds" to viewers,
+                        "title" to cleanMusicTitle,
+                        "audioBase64" to musicBase64!!,
+                        "mimeType" to musicMimeType.take(40),
+                        "durationMs" to safeDuration,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1390,21 +1415,46 @@ class LinkoChatRepository(
         }
     }
 
-    suspend fun recordStatusView(status: StatusUpdate, viewer: UserProfile) {
+    suspend fun fetchStatusAudioFile(context: Context, status: StatusUpdate): File? {
+        if (!status.hasMusic) return null
+        return try {
+            core.requireUserId()
+            val target = File(context.cacheDir, "status_audio_${status.id}.m4a")
+            if (target.exists() && target.length() > 256L) return target
+            val snap = db.collection("statuses").document(status.id)
+                .collection("audio").document("clip")
+                .get()
+                .await()
+            val b64 = snap.getString("audioBase64").orEmpty()
+            if (b64.length < 100) return null
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            withContext(Dispatchers.IO) { target.writeBytes(bytes) }
+            target
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun recordStatusView(status: StatusUpdate, viewer: UserProfile, reactionEmoji: String? = null) {
         if (status.authorUid == viewer.uid) return
         try {
+            val payload = mutableMapOf<String, Any>(
+                "authorUid" to status.authorUid,
+                "viewerUid" to viewer.uid,
+                "viewerName" to viewer.displayName.take(50),
+                "viewerHandle" to viewer.handle.take(30),
+                "viewerColor" to safeHexColor(viewer.avatarColor),
+                "viewedAt" to FieldValue.serverTimestamp()
+            )
+            if (!reactionEmoji.isNullOrBlank()) {
+                payload["reactionEmoji"] = reactionEmoji.take(16)
+            }
             db.collection("statuses").document(status.id)
                 .collection("views").document(viewer.uid)
-                .set(
-                    mapOf(
-                        "authorUid" to status.authorUid,
-                        "viewerUid" to viewer.uid,
-                        "viewerName" to viewer.displayName.take(50),
-                        "viewerHandle" to viewer.handle.take(30),
-                        "viewerColor" to safeHexColor(viewer.avatarColor),
-                        "viewedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                .set(payload, com.google.firebase.firestore.SetOptions.merge())
+                .await()
         } catch (_: Exception) {
         }
     }
@@ -1537,5 +1587,222 @@ class LinkoChatRepository(
                     throw error
                 }
         )
+    }
+
+    suspend fun sendCallReaction(callId: String, emoji: String) {
+        try {
+            val uid = core.requireUserId()
+            db.collection("incomingCalls").document(callId).update(
+                mapOf(
+                    "lastReactionEmoji" to emoji.take(16),
+                    "lastReactionBy" to uid,
+                    "lastReactionAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun updateVideoUpgradeState(callId: String, state: String, newCallType: String? = null) {
+        try {
+            core.requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "videoUpgradeState" to state,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (newCallType != null) updates["callType"] = newCallType
+            db.collection("incomingCalls").document(callId).update(updates).await()
+        } catch (_: Exception) {
+        }
+    }
+
+    // --- Group Audio & Video Calling Rooms (/groupCalls/{roomId}) ---
+    fun observeGroupCallRoom(roomId: String): Flow<GroupCallRoom?> = flow {
+        emitAll(
+            db.collection("groupCalls").document(roomId)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) null
+                    else snap.toObject(GroupCallRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    emit(null)
+                }
+        )
+    }
+
+    suspend fun startOrJoinGroupCall(
+        conversation: Conversation,
+        me: UserProfile,
+        callType: String
+    ): Result<GroupCallRoom> {
+        return try {
+            val uid = core.requireUserId()
+            val roomId = "grp_${conversation.id}"
+            val ref = db.collection("groupCalls").document(roomId)
+            val snap = ref.get().await()
+            val myMeta = mapOf(
+                "name" to me.displayName.take(40),
+                "color" to safeHexColor(me.avatarColor),
+                "muted" to false,
+                "camOn" to (callType == "video")
+            )
+            val members = (conversation.memberUids + uid).distinct().take(50)
+            if (!snap.exists() || snap.getString("status") == "ended") {
+                val payload = mapOf(
+                    "conversationId" to conversation.id,
+                    "memberUids" to members,
+                    "participantUids" to listOf(uid),
+                    "participantMeta" to mapOf(uid to myMeta),
+                    "callType" to callType,
+                    "status" to "active",
+                    "hostUid" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ref.set(payload).await()
+                Result.success(
+                    GroupCallRoom(
+                        id = roomId,
+                        conversationId = conversation.id,
+                        memberUids = members,
+                        participantUids = listOf(uid),
+                        participantMeta = mapOf(uid to myMeta),
+                        callType = callType,
+                        status = "active",
+                        hostUid = uid
+                    )
+                )
+            } else {
+                val current = snap.toObject(GroupCallRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: return Result.failure(IllegalStateException("Could not read room."))
+                val participants = (current.participantUids + uid).distinct()
+                if (participants.size > 6) {
+                    return Result.failure(IllegalStateException("Room is full (6/6 participants)."))
+                }
+                val newMeta = current.participantMeta.toMutableMap().apply { put(uid, myMeta) }
+                val effectiveType = if (callType == "video") "video" else current.callType
+                ref.update(
+                    mapOf(
+                        "memberUids" to members,
+                        "participantUids" to participants,
+                        "participantMeta" to newMeta,
+                        "callType" to effectiveType,
+                        "status" to "active",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(current.copy(memberUids = members, participantUids = participants, participantMeta = newMeta, callType = effectiveType))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "groupCalls/${conversation.id}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveGroupCall(roomId: String, myUid: String) {
+        try {
+            val ref = db.collection("groupCalls").document(roomId)
+            val snap = ref.get().await()
+            if (!snap.exists()) return
+            val current = snap.toObject(GroupCallRoom::class.java) ?: return
+            val remaining = current.participantUids.filter { it != myUid }
+            val meta = current.participantMeta.toMutableMap().apply { remove(myUid) }
+            val updates = mutableMapOf<String, Any>(
+                "participantUids" to remaining,
+                "participantMeta" to meta,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (remaining.isEmpty()) {
+                updates["status"] = "ended"
+            } else if (current.hostUid == myUid) {
+                updates["hostUid"] = remaining.first()
+            }
+            ref.update(updates).await()
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun updateGroupParticipantMeta(roomId: String, myUid: String, name: String, color: String, muted: Boolean, camOn: Boolean) {
+        try {
+            val ref = db.collection("groupCalls").document(roomId)
+            ref.update(
+                mapOf(
+                    "participantMeta.$myUid" to mapOf(
+                        "name" to name.take(40),
+                        "color" to safeHexColor(color),
+                        "muted" to muted,
+                        "camOn" to camOn
+                    ),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun sendGroupCallReaction(roomId: String, emoji: String) {
+        try {
+            val uid = core.requireUserId()
+            db.collection("groupCalls").document(roomId).update(
+                mapOf(
+                    "lastReactionEmoji" to emoji.take(16),
+                    "lastReactionBy" to uid,
+                    "lastReactionAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun sendGroupSignal(roomId: String, toUid: String, memberUids: List<String>, signalType: String, payload: String) {
+        try {
+            val uid = core.requireUserId()
+            db.collection("groupCalls").document(roomId).collection("signals").document().set(
+                mapOf(
+                    "fromUid" to uid,
+                    "toUid" to toUid,
+                    "memberUids" to memberUids.distinct().take(50),
+                    "signalType" to signalType,
+                    "payload" to payload.take(24_000),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun observeGroupSignals(roomId: String, myUid: String): Flow<List<GroupCallSignal>> = flow {
+        emitAll(
+            db.collection("groupCalls").document(roomId).collection("signals")
+                .whereArrayContains("memberUids", myUid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(GroupCallSignal::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { it.toUid == myUid }
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    emit(emptyList())
+                }
+        )
+    }
+
+    suspend fun deleteGroupSignal(roomId: String, signalId: String) {
+        try {
+            db.collection("groupCalls").document(roomId).collection("signals").document(signalId).delete().await()
+        } catch (_: Exception) {
+        }
     }
 }

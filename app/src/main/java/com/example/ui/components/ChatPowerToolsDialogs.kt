@@ -1,6 +1,15 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -20,13 +30,17 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.MonetizationOn
 import androidx.compose.material.icons.outlined.Numbers
@@ -37,34 +51,52 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.Conversation
+import com.example.data.MediaUtils
 import com.example.ui.theme.LinkoThemeTokens
 import com.example.ui.theme.SignalGreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 data class ChatWallpaperPreset(
@@ -72,16 +104,48 @@ data class ChatWallpaperPreset(
     val label: String,
     val topColor: Color,
     val bottomColor: Color,
-    val dotMatrix: Boolean = false
+    val dotMatrix: Boolean = false,
+    val pattern: String = if (dotMatrix) "dots" else "none"
 )
 
+data class ParsedWallpaperOverride(
+    val presetId: String,
+    val photoPath: String,
+    val dimAlpha: Float
+)
+
+fun parseWallpaperOverride(encoded: String?): ParsedWallpaperOverride? {
+    if (encoded.isNullOrBlank()) return null
+    val parts = encoded.split("|")
+    val preset = parts.getOrNull(0).orEmpty()
+    val photo = parts.getOrNull(1).orEmpty()
+    val dim = parts.getOrNull(2)?.toFloatOrNull()?.coerceIn(0.25f, 0.90f) ?: 0.58f
+    if (preset.isBlank() && photo.isBlank()) return null
+    return ParsedWallpaperOverride(preset, photo, dim)
+}
+
+private fun saveWallpaperPhotoLocal(context: Context, uri: Uri, scopeKey: String): String? {
+    return runCatching {
+        val dir = File(context.filesDir, "linko_wallpapers").apply { mkdirs() }
+        val bmp = MediaUtils.decodeImageUriBitmap(context, uri, maxDimension = 1440) ?: return null
+        val safeKey = scopeKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(36)
+        val outFile = File(dir, "wp_${safeKey}_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outFile).use { fos ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 84, fos)
+        }
+        outFile.absolutePath
+    }.getOrNull()
+}
+
 val LINKO_WALLPAPERS: List<ChatWallpaperPreset> = listOf(
-    ChatWallpaperPreset("default", "Obsidian", Color(0xFF09090B), Color(0xFF09090B), false),
-    ChatWallpaperPreset("dot_grid", "Dot Matrix", Color(0xFF09090B), Color(0xFF101014), true),
-    ChatWallpaperPreset("midnight", "Midnight Blue", Color(0xFF070B14), Color(0xFF0F172A), false),
-    ChatWallpaperPreset("crimson", "Crimson Mist", Color(0xFF14080A), Color(0xFF09090B), false),
-    ChatWallpaperPreset("emerald", "Emerald Dusk", Color(0xFF06120E), Color(0xFF09090B), false),
-    ChatWallpaperPreset("slate", "Carbon Slate", Color(0xFF121318), Color(0xFF1C1E26), true)
+    ChatWallpaperPreset("default", "Obsidian", Color(0xFF09090B), Color(0xFF09090B), false, "none"),
+    ChatWallpaperPreset("dot_grid", "Dot Matrix", Color(0xFF09090B), Color(0xFF101014), true, "dots"),
+    ChatWallpaperPreset("pulse_rings", "Pulse Rings", Color(0xFF09090B), Color(0xFF131319), false, "rings"),
+    ChatWallpaperPreset("signal_lines", "Signal Lines", Color(0xFF0A0B0F), Color(0xFF12141C), false, "lines"),
+    ChatWallpaperPreset("midnight", "Midnight Blue", Color(0xFF070B14), Color(0xFF0F172A), false, "none"),
+    ChatWallpaperPreset("crimson", "Crimson Mist", Color(0xFF14080A), Color(0xFF09090B), false, "none"),
+    ChatWallpaperPreset("emerald", "Emerald Dusk", Color(0xFF06120E), Color(0xFF09090B), false, "none"),
+    ChatWallpaperPreset("slate", "Carbon Slate", Color(0xFF121318), Color(0xFF1C1E26), true, "dots")
 )
 
 fun wallpaperBrush(presetId: String, isDark: Boolean, defaultCanvas: Color): Brush {
@@ -104,9 +168,64 @@ fun wallpaperBrush(presetId: String, isDark: Boolean, defaultCanvas: Color): Bru
 fun WallpaperPickerDialog(
     selectedId: String,
     onSelect: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    conversationId: String? = null,
+    conversationTitle: String? = null,
+    currentOverrideEncoded: String? = null,
+    globalPhotoPath: String = "",
+    globalDimAlpha: Float = 0.58f,
+    onSelectOverride: ((presetId: String, photoPath: String, dimAlpha: Float) -> Unit)? = null,
+    onSelectGlobalPhoto: ((photoPath: String, dimAlpha: Float) -> Unit)? = null,
+    onClearOverride: (() -> Unit)? = null
 ) {
     val c = LinkoThemeTokens.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val parsedOverride = remember(currentOverrideEncoded) { parseWallpaperOverride(currentOverrideEncoded) }
+
+    var applyToThisChatOnly by remember(conversationId, parsedOverride) {
+        mutableStateOf(conversationId != null && (parsedOverride != null || onSelectOverride != null))
+    }
+    var activePresetId by remember(selectedId, parsedOverride) {
+        mutableStateOf(parsedOverride?.presetId?.ifBlank { selectedId } ?: selectedId)
+    }
+    var activePhotoPath by remember(globalPhotoPath, parsedOverride, applyToThisChatOnly) {
+        mutableStateOf(
+            if (applyToThisChatOnly && parsedOverride != null) parsedOverride.photoPath
+            else globalPhotoPath
+        )
+    }
+    var dimAlpha by remember(globalDimAlpha, parsedOverride, applyToThisChatOnly) {
+        mutableFloatStateOf(
+            (if (applyToThisChatOnly && parsedOverride != null) parsedOverride.dimAlpha else globalDimAlpha)
+                .coerceIn(0.25f, 0.90f)
+        )
+    }
+    val previewBitmap = remember(activePhotoPath) {
+        if (activePhotoPath.isNotBlank() && File(activePhotoPath).exists()) {
+            runCatching { BitmapFactory.decodeFile(activePhotoPath) }.getOrNull()
+        } else null
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            val scopeKey = if (applyToThisChatOnly && conversationId != null) conversationId else "global"
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    saveWallpaperPhotoLocal(context, uri, scopeKey)
+                }
+                if (!saved.isNullOrBlank()) {
+                    activePhotoPath = saved
+                    if (applyToThisChatOnly && onSelectOverride != null) {
+                        onSelectOverride(activePresetId, saved, dimAlpha)
+                    } else if (onSelectGlobalPhoto != null) {
+                        onSelectGlobalPhoto(saved, dimAlpha)
+                    }
+                }
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = c.surface,
@@ -117,22 +236,187 @@ fun WallpaperPickerDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (conversationId != null && onSelectOverride != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = applyToThisChatOnly,
+                            onClick = { applyToThisChatOnly = true },
+                            label = {
+                                Text(
+                                    conversationTitle?.take(14)?.let { "This chat" } ?: "This chat",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = c.accentSoft,
+                                selectedLabelColor = c.accent
+                            ),
+                            modifier = Modifier.testTag("wallpaper_scope_chat")
+                        )
+                        FilterChip(
+                            selected = !applyToThisChatOnly,
+                            onClick = { applyToThisChatOnly = false },
+                            label = { Text("All chats", style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = c.accentSoft,
+                                selectedLabelColor = c.accent
+                            ),
+                            modifier = Modifier.testTag("wallpaper_scope_global")
+                        )
+                    }
+                }
+
+                // Custom photo picker & preview
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = c.surfaceHigh,
+                    border = BorderStroke(1.dp, c.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (previewBitmap != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                ) {
+                                    Image(
+                                        bitmap = previewBitmap.asImageBitmap(),
+                                        contentDescription = "Wallpaper preview",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = dimAlpha))
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(c.canvas),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Outlined.AddPhotoAlternate, null, tint = c.accent)
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Custom Photo", style = MaterialTheme.typography.labelLarge, color = c.textPrimary)
+                                Text(
+                                    if (previewBitmap != null) "Stored privately on device" else "Pick from gallery (no permission)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.textSecondary
+                                )
+                            }
+                            if (activePhotoPath.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        activePhotoPath = ""
+                                        if (applyToThisChatOnly && onSelectOverride != null) {
+                                            onSelectOverride(activePresetId, "", dimAlpha)
+                                        } else {
+                                            onSelectGlobalPhoto?.invoke("", dimAlpha)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("wallpaper_clear_photo")
+                                ) {
+                                    Icon(Icons.Outlined.DeleteOutline, "Remove photo", tint = c.accent)
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, c.accent.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("wallpaper_pick_photo")
+                        ) {
+                            Icon(Icons.Outlined.AddPhotoAlternate, null, tint = c.accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (previewBitmap != null) "Replace Photo" else "Choose Photo", color = c.accent)
+                        }
+
+                        if (activePhotoPath.isNotBlank()) {
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Dim overlay", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                                    Text("${(dimAlpha * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = c.textPrimary)
+                                }
+                                Slider(
+                                    value = dimAlpha,
+                                    onValueChange = { dimAlpha = it.coerceIn(0.25f, 0.90f) },
+                                    onValueChangeFinished = {
+                                        if (applyToThisChatOnly && onSelectOverride != null) {
+                                            onSelectOverride(activePresetId, activePhotoPath, dimAlpha)
+                                        } else {
+                                            onSelectGlobalPhoto?.invoke(activePhotoPath, dimAlpha)
+                                        }
+                                    },
+                                    valueRange = 0.25f..0.90f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = c.accent,
+                                        activeTrackColor = c.accent,
+                                        inactiveTrackColor = c.border
+                                    ),
+                                    modifier = Modifier.testTag("wallpaper_dim_slider")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Nothing geometric & gradient presets
+                Text("Presets", style = MaterialTheme.typography.labelMedium, color = c.textSecondary)
                 LINKO_WALLPAPERS.chunked(2).forEach { pair ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         pair.forEach { preset ->
-                            val active = preset.id == selectedId
+                            val active = activePhotoPath.isBlank() && preset.id == activePresetId
                             Surface(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(68.dp)
+                                    .height(64.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable {
-                                        onSelect(preset.id)
-                                        onDismiss()
+                                        activePresetId = preset.id
+                                        activePhotoPath = ""
+                                        if (applyToThisChatOnly && onSelectOverride != null) {
+                                            onSelectOverride(preset.id, "", dimAlpha)
+                                        } else {
+                                            onSelect(preset.id)
+                                            onSelectGlobalPhoto?.invoke("", dimAlpha)
+                                        }
                                     }
                                     .testTag("wallpaper_${preset.id}"),
                                 shape = RoundedCornerShape(14.dp),
@@ -144,15 +428,51 @@ fun WallpaperPickerDialog(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
+                                        .fillMaxSize()
                                         .background(Brush.verticalGradient(listOf(preset.topColor, preset.bottomColor)))
-                                        .padding(10.dp)
                                 ) {
+                                    if (preset.pattern == "dots") {
+                                        Canvas(Modifier.fillMaxSize()) {
+                                            val step = 12.dp.toPx()
+                                            var y = step / 2f
+                                            while (y < size.height) {
+                                                var x = step / 2f
+                                                while (x < size.width) {
+                                                    drawCircle(Color.White.copy(alpha = 0.08f), 1.dp.toPx(), Offset(x, y))
+                                                    x += step
+                                                }
+                                                y += step
+                                            }
+                                        }
+                                    } else if (preset.pattern == "rings") {
+                                        Canvas(Modifier.fillMaxSize()) {
+                                            val center = Offset(size.width * 0.78f, size.height * 0.25f)
+                                            listOf(18f, 34f, 52f, 70f).forEach { r ->
+                                                drawCircle(Color.White.copy(alpha = 0.08f), r.dp.toPx() * 0.5f, center, style = Stroke(1.dp.toPx()))
+                                            }
+                                        }
+                                    } else if (preset.pattern == "lines") {
+                                        Canvas(Modifier.fillMaxSize()) {
+                                            val step = 14.dp.toPx()
+                                            var x = -size.height
+                                            while (x < size.width + size.height) {
+                                                drawLine(
+                                                    Color.White.copy(alpha = 0.06f),
+                                                    Offset(x, 0f),
+                                                    Offset(x + size.height, size.height),
+                                                    strokeWidth = 1.dp.toPx()
+                                                )
+                                                x += step
+                                            }
+                                        }
+                                    }
                                     Text(
                                         text = preset.label,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = Color.White,
-                                        modifier = Modifier.align(Alignment.BottomStart)
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(10.dp)
                                     )
                                     if (active) {
                                         Icon(
@@ -160,7 +480,8 @@ fun WallpaperPickerDialog(
                                             contentDescription = "Selected",
                                             tint = c.accent,
                                             modifier = Modifier
-                                                .size(18.dp)
+                                                .padding(8.dp)
+                                                .size(16.dp)
                                                 .align(Alignment.TopEnd)
                                         )
                                     }
@@ -172,7 +493,17 @@ fun WallpaperPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = c.textSecondary) }
+            TextButton(onClick = onDismiss) { Text("Done", color = c.accent) }
+        },
+        dismissButton = {
+            if (conversationId != null && parsedOverride != null && onClearOverride != null) {
+                TextButton(onClick = {
+                    onClearOverride()
+                    onDismiss()
+                }) {
+                    Text("Reset chat", color = c.textSecondary)
+                }
+            }
         }
     )
 }

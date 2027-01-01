@@ -123,6 +123,9 @@ fun SettingsScreen(
     val appLockPinHash by viewModel.appLockPinHash.collectAsState()
     val blockScreenshots by viewModel.blockScreenshots.collectAsState()
     val chatWallpaper by viewModel.chatWallpaper.collectAsState()
+    val globalWallpaperPhotoPath by viewModel.globalWallpaperPhotoPath.collectAsState()
+    val globalWallpaperDim by viewModel.globalWallpaperDim.collectAsState()
+    val aiHelpersEnabled by viewModel.aiHelpersEnabled.collectAsState()
     val calls by viewModel.calls.collectAsState()
     val userAvatars by viewModel.userAvatars.collectAsState()
     val starredItems by viewModel.starredMessages.collectAsState()
@@ -297,6 +300,14 @@ fun SettingsScreen(
                 checked = p.typingIndicatorsEnabled,
                 onCheckedChange = { viewModel.updateProfile(typingIndicatorsEnabled = it) },
                 testTag = "typing_toggle"
+            )
+            DotMatrixDivider(Modifier.padding(vertical = 8.dp))
+            SettingsToggleRow(
+                title = "AI Smart Helpers",
+                subtitle = "On-demand reply suggestions & chat summaries",
+                checked = aiHelpersEnabled,
+                onCheckedChange = { viewModel.setAiHelpersEnabled(it) },
+                testTag = "ai_helpers_toggle"
             )
             DotMatrixDivider(Modifier.padding(vertical = 8.dp))
             Text("Default Packet TTL", style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
@@ -1033,7 +1044,12 @@ fun SettingsScreen(
         WallpaperPickerDialog(
             selectedId = chatWallpaper,
             onSelect = { viewModel.setChatWallpaper(it) },
-            onDismiss = { showWallpaperPicker = false }
+            onDismiss = { showWallpaperPicker = false },
+            globalPhotoPath = globalWallpaperPhotoPath,
+            globalDimAlpha = globalWallpaperDim,
+            onSelectGlobalPhoto = { photoPath, dimAlpha ->
+                viewModel.setGlobalWallpaperPhoto(photoPath, dimAlpha)
+            }
         )
     }
 

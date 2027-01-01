@@ -165,6 +165,26 @@ import com.example.ui.theme.LinkoAvatarColors
 import com.example.ui.theme.LinkoThemeTokens
 import com.example.ui.theme.SignalGreen
 import com.example.ui.theme.parseHexColor
+import android.graphics.BitmapFactory
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import com.example.ui.components.ChatSummaryDialog
+import com.example.ui.components.SmartReplyChipStrip
+import com.example.ui.components.parseWallpaperOverride
+import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -194,6 +214,13 @@ fun ChatDetailScreen(
     val decryptedCaps by viewModel.decryptedCaptions.collectAsState()
     val uploadProgress by viewModel.uploadProgress.collectAsState()
     val chatWallpaper by viewModel.chatWallpaper.collectAsState()
+    val chatWallpaperOverrides by viewModel.chatWallpaperOverrides.collectAsState()
+    val globalWallpaperPhotoPath by viewModel.globalWallpaperPhotoPath.collectAsState()
+    val globalWallpaperDim by viewModel.globalWallpaperDim.collectAsState()
+    val aiHelpersEnabled by viewModel.aiHelpersEnabled.collectAsState()
+    val smartReplyState by viewModel.smartReplyState.collectAsState()
+    val chatSummaryState by viewModel.chatSummaryState.collectAsState()
+    val observedGroupRoom by viewModel.observedGroupRoom.collectAsState()
     val openedViewOnceIds by viewModel.openedViewOnceIds.collectAsState()
     val contactNicknames by viewModel.contactNicknames.collectAsState()
     val contactNotes by viewModel.contactNotes.collectAsState()
@@ -204,6 +231,7 @@ fun ChatDetailScreen(
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchFilter by remember { mutableStateOf(0) } // 0=All, 1=Photos, 2=Files, 3=Links, 4=Starred
+    var currentSearchMatchPos by remember { mutableIntStateOf(0) }
     var showMenu by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showGroupInfo by remember { mutableStateOf(false) }
@@ -212,6 +240,7 @@ fun ChatDetailScreen(
     var showDisappearingDialog by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
     var showWallpaperPicker by remember { mutableStateOf(false) }
+    var showChatSummary by remember { mutableStateOf(false) }
     var showContactNote by remember { mutableStateOf(false) }
     var showContactRingtone by remember { mutableStateOf(false) }
     var showFunTools by remember { mutableStateOf(false) }
@@ -235,19 +264,25 @@ fun ChatDetailScreen(
 
     val recorder = remember { VoiceNoteRecorder(context) }
     val player = remember { VoiceNotePlayer() }
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    LaunchedEffect(conv?.id, conv?.type) {
+        viewModel.observeConversationGroupRoom(conv)
+    }
     DisposableEffect(Unit) {
         onDispose {
             recorder.cancel()
             player.stop()
+            viewModel.clearSmartReplies()
             conv?.let { viewModel.setTyping(it, false) }
         }
     }
 
     val listState = rememberLazyListState()
-    val visibleMessages = remember(messages, decrypted, searchQuery, searchFilter, myUid) {
+    val visibleMessages = remember(messages, searchFilter, myUid, decrypted) {
         val now = System.currentTimeMillis()
         val active = messages.filter { !it.isExpired(now) }
-        val byFilter = when (searchFilter) {
+        when (searchFilter) {
             1 -> active.filter { !it.deleted && it.messageType == "image" }
             2 -> active.filter { !it.deleted && (it.messageType == "file" || it.messageType == "video") }
             3 -> active.filter {
@@ -256,10 +291,23 @@ fun ChatDetailScreen(
             4 -> active.filter { !it.deleted && myUid in it.starredByUids }
             else -> active
         }
+    }
+    val searchMatchIndices = remember(visibleMessages, decrypted, searchQuery) {
         val q = searchQuery.trim().lowercase()
-        if (q.isBlank()) byFilter
-        else byFilter.filter {
-            (decrypted[it.id] ?: it.ciphertext).lowercase().contains(q)
+        if (q.isBlank()) emptyList()
+        else visibleMessages.mapIndexedNotNull { index, msg ->
+            if (!msg.deleted && (decrypted[msg.id] ?: msg.ciphertext).lowercase().contains(q)) index else null
+        }
+    }
+    val focusedSearchMsgId = searchMatchIndices.getOrNull(currentSearchMatchPos)?.let {
+        visibleMessages.getOrNull(it)?.id
+    }
+    LaunchedEffect(searchQuery, searchMatchIndices.size) {
+        if (searchMatchIndices.isNotEmpty()) {
+            currentSearchMatchPos = searchMatchIndices.lastIndex
+            listState.animateScrollToItem(searchMatchIndices[currentSearchMatchPos])
+        } else {
+            currentSearchMatchPos = 0
         }
     }
     val photoMessages = remember(visibleMessages, openedViewOnceIds, myUid, viewingPhotoId) {
@@ -519,10 +567,16 @@ fun ChatDetailScreen(
                         }
                     } else {
                         IconButton(
-                            onClick = { showGroupInfo = true },
-                            modifier = Modifier.testTag("group_members_button")
+                            onClick = { viewModel.startOrJoinGroupCall(conv, "voice") },
+                            modifier = Modifier.testTag("group_voice_call_button")
                         ) {
-                            Icon(Icons.Outlined.Groups, contentDescription = "Group info & members", tint = c.textPrimary, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Outlined.Call, contentDescription = "Group voice room", tint = c.textPrimary, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(
+                            onClick = { viewModel.startOrJoinGroupCall(conv, "video") },
+                            modifier = Modifier.testTag("group_video_call_button")
+                        ) {
+                            Icon(Icons.Outlined.Videocam, contentDescription = "Group video room", tint = c.textPrimary, modifier = Modifier.size(22.dp))
                         }
                     }
                     Box {
@@ -535,6 +589,17 @@ fun ChatDetailScreen(
                                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
                                 onClick = { searchOpen = !searchOpen; showMenu = false }
                             )
+                            if (aiHelpersEnabled) {
+                                DropdownMenuItem(
+                                    text = { Text("Summarize chat") },
+                                    leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null, tint = c.accent) },
+                                    onClick = {
+                                        showMenu = false
+                                        showChatSummary = true
+                                        viewModel.requestChatSummary(conv)
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Shared media gallery") },
                                 leadingIcon = { Icon(Icons.Outlined.PermMedia, null) },
@@ -614,6 +679,51 @@ fun ChatDetailScreen(
                         }
                     }
                 }
+                // Live Group Call Room Banner
+                val liveRoom = observedGroupRoom
+                if (conv.type == "group" && liveRoom != null && liveRoom.status == "active") {
+                    Surface(
+                        color = SignalGreen.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, SignalGreen.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.startOrJoinGroupCall(conv, liveRoom.callType) }
+                            .testTag("live_group_room_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(SignalGreen)
+                            )
+                            Text(
+                                text = "Live ${liveRoom.callType} room · ${liveRoom.participantUids.size}/6 joined",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = c.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SignalGreen
+                            ) {
+                                Text(
+                                    text = "Join",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.Black,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 if (searchOpen) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -628,9 +738,43 @@ fun ChatDetailScreen(
                                 placeholder = { Text("Search in conversation…") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).testTag("chat_search_input")
                             )
-                            IconButton(onClick = { searchQuery = ""; searchFilter = 0; searchOpen = false }) {
+                            if (searchQuery.isNotBlank()) {
+                                val countLabel = if (searchMatchIndices.isEmpty()) "0"
+                                else "${currentSearchMatchPos + 1}/${searchMatchIndices.size}"
+                                Text(
+                                    text = countLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (searchMatchIndices.isEmpty()) c.accent else c.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        if (searchMatchIndices.isNotEmpty()) {
+                                            currentSearchMatchPos = (currentSearchMatchPos - 1 + searchMatchIndices.size) % searchMatchIndices.size
+                                            scope.launch { listState.animateScrollToItem(searchMatchIndices[currentSearchMatchPos]) }
+                                        }
+                                    },
+                                    enabled = searchMatchIndices.isNotEmpty(),
+                                    modifier = Modifier.testTag("search_prev_match")
+                                ) {
+                                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous match", tint = c.textPrimary)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (searchMatchIndices.isNotEmpty()) {
+                                            currentSearchMatchPos = (currentSearchMatchPos + 1) % searchMatchIndices.size
+                                            scope.launch { listState.animateScrollToItem(searchMatchIndices[currentSearchMatchPos]) }
+                                        }
+                                    },
+                                    enabled = searchMatchIndices.isNotEmpty(),
+                                    modifier = Modifier.testTag("search_next_match")
+                                ) {
+                                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next match", tint = c.textPrimary)
+                                }
+                            }
+                            IconButton(onClick = { searchQuery = ""; searchFilter = 0; currentSearchMatchPos = 0; searchOpen = false }) {
                                 Icon(Icons.Outlined.Close, contentDescription = "Close search", tint = c.textSecondary)
                             }
                         }
@@ -685,12 +829,23 @@ fun ChatDetailScreen(
             }
         }
 
-        // Message List with Wallpaper & optional Dot Matrix
-        val activePreset = remember(chatWallpaper) {
-            LINKO_WALLPAPERS.firstOrNull { it.id == chatWallpaper } ?: LINKO_WALLPAPERS.first()
+        // Message List with Per-Chat Photo Wallpaper or Geometric Nothing Presets
+        val wpOverride = remember(chatWallpaperOverrides, conv.id) {
+            parseWallpaperOverride(chatWallpaperOverrides[conv.id])
         }
-        val bgBrush = remember(chatWallpaper, c.isDark, c.canvas) {
-            wallpaperBrush(chatWallpaper, c.isDark, c.canvas)
+        val effectivePresetId = wpOverride?.presetId?.ifBlank { chatWallpaper } ?: chatWallpaper
+        val effectivePhotoPath = if (wpOverride != null) wpOverride.photoPath else globalWallpaperPhotoPath
+        val effectiveDimAlpha = (if (wpOverride != null) wpOverride.dimAlpha else globalWallpaperDim).coerceIn(0.25f, 0.90f)
+        val wallpaperPhotoBitmap = remember(effectivePhotoPath) {
+            if (effectivePhotoPath.isNotBlank() && File(effectivePhotoPath).exists()) {
+                runCatching { BitmapFactory.decodeFile(effectivePhotoPath) }.getOrNull()
+            } else null
+        }
+        val activePreset = remember(effectivePresetId) {
+            LINKO_WALLPAPERS.firstOrNull { it.id == effectivePresetId } ?: LINKO_WALLPAPERS.first()
+        }
+        val bgBrush = remember(effectivePresetId, c.isDark, c.canvas) {
+            wallpaperBrush(effectivePresetId, c.isDark, c.canvas)
         }
         Box(
             modifier = Modifier
@@ -698,7 +853,19 @@ fun ChatDetailScreen(
                 .fillMaxWidth()
                 .background(bgBrush)
         ) {
-            if (activePreset.dotMatrix) {
+            if (wallpaperPhotoBitmap != null) {
+                Image(
+                    bitmap = wallpaperPhotoBitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = effectiveDimAlpha))
+                )
+            } else if (activePreset.pattern == "dots") {
                 val dotColor = if (c.isDark) Color.White.copy(alpha = 0.045f) else Color.Black.copy(alpha = 0.045f)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val step = 22.dp.toPx()
@@ -710,6 +877,33 @@ fun ChatDetailScreen(
                             x += step
                         }
                         y += step
+                    }
+                }
+            } else if (activePreset.pattern == "rings") {
+                val ringColor = if (c.isDark) Color.White.copy(alpha = 0.045f) else Color.Black.copy(alpha = 0.045f)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val origin = Offset(size.width * 0.5f, size.height * 0.35f)
+                    val step = 52.dp.toPx()
+                    var r = step
+                    val maxR = maxOf(size.width, size.height) * 1.15f
+                    while (r < maxR) {
+                        drawCircle(color = ringColor, radius = r, center = origin, style = Stroke(width = 1.dp.toPx()))
+                        r += step
+                    }
+                }
+            } else if (activePreset.pattern == "lines") {
+                val lineColor = if (c.isDark) Color.White.copy(alpha = 0.04f) else Color.Black.copy(alpha = 0.04f)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val step = 28.dp.toPx()
+                    var x = -size.height
+                    while (x < size.width + size.height) {
+                        drawLine(
+                            color = lineColor,
+                            start = Offset(x, 0f),
+                            end = Offset(x + size.height, size.height),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        x += step
                     }
                 }
             }
@@ -743,10 +937,73 @@ fun ChatDetailScreen(
                         }
                     }
                 } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+                    val swipeThresholdPx = with(density) { 56.dp.toPx() }
+                    val swipeMaxPx = with(density) { 76.dp.toPx() }
+                    val dragOffsetX = remember(msg.id) { Animatable(0f) }
+                    var hapticFired by remember(msg.id) { mutableStateOf(false) }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (!msg.deleted) {
+                                    Modifier.pointerInput(msg.id) {
+                                        detectHorizontalDragGestures(
+                                            onDragStart = { hapticFired = false },
+                                            onHorizontalDrag = { change, dragAmount ->
+                                                val next = (dragOffsetX.value + dragAmount).coerceIn(0f, swipeMaxPx)
+                                                if (next > 0f) {
+                                                    change.consume()
+                                                    scope.launch { dragOffsetX.snapTo(next) }
+                                                    if (!hapticFired && next >= swipeThresholdPx) {
+                                                        hapticFired = true
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    }
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                if (dragOffsetX.value >= swipeThresholdPx) {
+                                                    replyTarget = msg
+                                                }
+                                                scope.launch {
+                                                    dragOffsetX.animateTo(0f, animationSpec = spring())
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                scope.launch {
+                                                    dragOffsetX.animateTo(0f, animationSpec = spring())
+                                                }
+                                            }
+                                        )
+                                    }
+                                } else Modifier
+                            )
                     ) {
+                        if (dragOffsetX.value > 6f) {
+                            val progress = (dragOffsetX.value / swipeThresholdPx).coerceIn(0f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .padding(start = 6.dp)
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(c.accent.copy(alpha = 0.22f * progress)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.Reply,
+                                    contentDescription = "Swipe to reply",
+                                    tint = c.accent.copy(alpha = progress),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) },
+                            horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+                        ) {
                         if (!isMine && conv.type == "group") {
                             Text(
                                 text = msg.senderName,
@@ -1096,17 +1353,38 @@ fun ChatDetailScreen(
                                             Regex("https://maps\\.google\\.com/\\?q=\\S+").find(body)?.value
                                         }
                                         val mentionColor = if (isMine && c.isDark) c.accent else c.accent
-                                        val annotated = remember(body, mentionColor) {
+                                        val isFocusedMatch = focusedSearchMsgId == msg.id
+                                        val highlightBg = c.accent.copy(alpha = if (isFocusedMatch) 0.6f else 0.28f)
+                                        val annotated = remember(body, mentionColor, searchQuery, highlightBg) {
                                             buildAnnotatedString {
-                                                var last = 0
+                                                append(body)
                                                 Regex("@[a-zA-Z0-9_]{2,24}").findAll(body).forEach { m ->
-                                                    append(body.substring(last, m.range.first))
-                                                    withStyle(SpanStyle(color = mentionColor, fontWeight = FontWeight.SemiBold)) {
-                                                        append(m.value)
-                                                    }
-                                                    last = m.range.last + 1
+                                                    addStyle(
+                                                        SpanStyle(color = mentionColor, fontWeight = FontWeight.SemiBold),
+                                                        m.range.first,
+                                                        m.range.last + 1
+                                                    )
                                                 }
-                                                if (last < body.length) append(body.substring(last))
+                                                val q = searchQuery.trim()
+                                                if (q.isNotBlank()) {
+                                                    val lowerBody = body.lowercase()
+                                                    val lowerQ = q.lowercase()
+                                                    var startIdx = 0
+                                                    while (startIdx < lowerBody.length) {
+                                                        val found = lowerBody.indexOf(lowerQ, startIdx)
+                                                        if (found < 0) break
+                                                        addStyle(
+                                                            SpanStyle(
+                                                                background = highlightBg,
+                                                                color = Color.White,
+                                                                fontWeight = FontWeight.SemiBold
+                                                            ),
+                                                            found,
+                                                            found + lowerQ.length
+                                                        )
+                                                        startIdx = found + lowerQ.length
+                                                    }
+                                                }
                                             }
                                         }
                                         if (mapUrl != null) {
@@ -1292,6 +1570,7 @@ fun ChatDetailScreen(
                             }
                         }
                     }
+                    }
                 }
             }
         }
@@ -1395,6 +1674,18 @@ fun ChatDetailScreen(
                                 }
                             }
                         }
+                    }
+                    if (aiHelpersEnabled) {
+                        SmartReplyChipStrip(
+                            state = smartReplyState,
+                            onPickReply = { suggestion ->
+                                input = suggestion
+                                viewModel.setDraft(conv.id, suggestion)
+                                viewModel.clearSmartReplies()
+                            },
+                            onRetry = { viewModel.requestSmartReplies(conv) },
+                            onDismiss = { viewModel.clearSmartReplies() }
+                        )
                     }
                     Row(
                         modifier = Modifier
@@ -1533,6 +1824,20 @@ fun ChatDetailScreen(
                         )
 
                         Spacer(Modifier.width(4.dp))
+
+                        if (aiHelpersEnabled && !isRecording) {
+                            IconButton(
+                                onClick = { viewModel.requestSmartReplies(conv) },
+                                modifier = Modifier.testTag("ai_smart_reply_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.AutoAwesome,
+                                    contentDescription = "AI smart reply suggestions",
+                                    tint = c.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
 
                         if (input.isBlank()) {
                             IconButton(
@@ -1940,7 +2245,33 @@ fun ChatDetailScreen(
         WallpaperPickerDialog(
             selectedId = chatWallpaper,
             onSelect = { viewModel.setChatWallpaper(it) },
-            onDismiss = { showWallpaperPicker = false }
+            onDismiss = { showWallpaperPicker = false },
+            conversationId = conv.id,
+            conversationTitle = conv.displayTitle(myUid),
+            currentOverrideEncoded = chatWallpaperOverrides[conv.id],
+            globalPhotoPath = globalWallpaperPhotoPath,
+            globalDimAlpha = globalWallpaperDim,
+            onSelectOverride = { presetId, photoPath, dimAlpha ->
+                viewModel.setChatWallpaperOverride(conv.id, presetId, photoPath, dimAlpha)
+            },
+            onSelectGlobalPhoto = { photoPath, dimAlpha ->
+                viewModel.setGlobalWallpaperPhoto(photoPath, dimAlpha)
+            },
+            onClearOverride = {
+                viewModel.setChatWallpaperOverride(conv.id, "", "", 0.58f)
+            }
+        )
+    }
+
+    if (showChatSummary) {
+        ChatSummaryDialog(
+            chatTitle = conv.displayTitle(myUid),
+            state = chatSummaryState,
+            onRetry = { viewModel.requestChatSummary(conv) },
+            onDismiss = {
+                showChatSummary = false
+                viewModel.clearChatSummary()
+            }
         )
     }
 

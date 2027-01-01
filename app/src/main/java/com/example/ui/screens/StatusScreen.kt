@@ -45,9 +45,13 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.outlined.RemoveRedEye
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -293,6 +297,11 @@ private fun StatusComposerDialog(
     var showDrawEditor by remember { mutableStateOf(false) }
     var isLoadingPhoto by remember { mutableStateOf(false) }
     var photoError by remember { mutableStateOf<String?>(null) }
+    var pendingMusicUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingMusicTitle by remember { mutableStateOf("") }
+    var attachedMusicTitle by remember { mutableStateOf("") }
+    var attachedMusicBase64 by remember { mutableStateOf<String?>(null) }
+    var attachedMusicDurationMs by remember { mutableIntStateOf(0) }
     // Privacy: 0 = All contacts, 1 = Only selected, 2 = Exclude selected
     var privacyMode by remember { mutableIntStateOf(0) }
     val selectedUids = remember { androidx.compose.runtime.mutableStateListOf<String>() }
@@ -304,6 +313,21 @@ private fun StatusComposerDialog(
             .distinctBy { it.first }
     }
     val uploadProgress by viewModel.uploadProgress.collectAsState()
+
+    val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val name = runCatching {
+                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else null
+                }
+            }.getOrNull()?.substringBeforeLast('.')?.take(64).orEmpty().ifBlank { "Status Song" }
+            pendingMusicTitle = name
+            pendingMusicUri = uri
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -491,6 +515,39 @@ private fun StatusComposerDialog(
                         Text("Video")
                     }
                 }
+                OutlinedButton(
+                    onClick = { musicPicker.launch(arrayOf("audio/*")) },
+                    modifier = Modifier.fillMaxWidth().testTag("status_add_music_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, if (attachedMusicBase64 != null) c.accent.copy(alpha = 0.6f) else c.border)
+                ) {
+                    Icon(Icons.Outlined.MusicNote, null, Modifier.size(16.dp), tint = c.accent)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (attachedMusicTitle.isNotBlank()) "♪ $attachedMusicTitle (Change)" else "Add Music Clip (3s–30s)",
+                        color = c.textPrimary,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
+                if (attachedMusicBase64 != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Clip attached · ${attachedMusicDurationMs / 1000}s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = com.example.ui.theme.SignalGreen
+                        )
+                        TextButton(onClick = {
+                            attachedMusicTitle = ""
+                            attachedMusicBase64 = null
+                            attachedMusicDurationMs = 0
+                        }) { Text("Remove", color = c.textSecondary) }
+                    }
+                }
 
                 // Status Privacy Selector
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -551,6 +608,10 @@ private fun StatusComposerDialog(
                             bgColor = bgColor,
                             media = media,
                             customViewerIds = customViewers,
+                            musicTitle = attachedMusicTitle,
+                            musicBase64 = attachedMusicBase64,
+                            musicMimeType = "audio/mp4",
+                            musicDurationMs = attachedMusicDurationMs,
                             onDone = onDismiss,
                             onError = { err -> photoError = err }
                         )
@@ -602,6 +663,32 @@ private fun StatusComposerDialog(
             }
         )
     }
+
+    pendingMusicUri?.let { mUri ->
+        com.example.ui.components.AudioClipTrimmerDialog(
+            sourceUri = mUri,
+            songTitle = pendingMusicTitle,
+            showTargetSelector = false,
+            customSaveLabel = "Attach Clip to Status",
+            onApply = { startMs, endMs, _ ->
+                val trimRes = com.example.calls.LinkoAudioClipper.trimToCompactM4a(
+                    context = context,
+                    sourceUri = mUri,
+                    startMs = startMs,
+                    endMs = endMs,
+                    outputFileName = "status_music_clip.m4a"
+                )
+                val clip = trimRes.getOrElse { return@AudioClipTrimmerDialog it.localizedMessage ?: "Could not trim audio." }
+                val b64 = com.example.calls.LinkoAudioClipper.encodeClipToBase64(clip.file)
+                    ?: return@AudioClipTrimmerDialog "Clip is too large. Try a shorter segment (10–20s)."
+                attachedMusicTitle = pendingMusicTitle
+                attachedMusicBase64 = b64
+                attachedMusicDurationMs = clip.durationMs.toInt()
+                null
+            },
+            onDismiss = { pendingMusicUri = null }
+        )
+    }
 }
 
 @Composable
@@ -621,13 +708,53 @@ private fun FullscreenStoryViewer(
     var videoFile by remember { mutableStateOf<java.io.File?>(null) }
     var videoLoading by remember { mutableStateOf(false) }
     var showViewersSheet by remember { mutableStateOf(false) }
+    var viewerSearch by remember { mutableStateOf("") }
+    var musicMuted by remember { mutableStateOf(false) }
+    var isHolding by remember { mutableStateOf(false) }
+    val statusMusicPlayer = remember { com.example.calls.LinkoTonePlayer() }
+    val statusContext = LocalContext.current
+    val viewerScope = rememberCoroutineScope()
     val statusViews by viewModel.statusViews.collectAsState()
     val storyAvatars by viewModel.userAvatars.collectAsState()
 
     val current = stories.getOrNull(index) ?: return
+    val isPaused = isHolding || isTyping || showViewersSheet
+    val latestIsPaused by androidx.compose.runtime.rememberUpdatedState(isPaused)
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { statusMusicPlayer.stop() }
+    }
+
+    LaunchedEffect(current.id, current.statusType, musicMuted) {
+        if (current.hasMusic && !musicMuted) {
+            val audioFile = viewModel.fetchStatusAudioFile(current)
+            if (audioFile != null && audioFile.exists()) {
+                statusMusicPlayer.playCustomFile(
+                    context = statusContext.applicationContext,
+                    file = audioFile,
+                    looping = true,
+                    usage = android.media.AudioAttributes.USAGE_MEDIA,
+                    volume = 0.85f
+                )
+                if (latestIsPaused) {
+                    statusMusicPlayer.pause()
+                }
+            }
+        } else {
+            statusMusicPlayer.stop()
+        }
+    }
+
+    LaunchedEffect(isPaused, musicMuted, current.hasMusic) {
+        if (current.hasMusic && !musicMuted) {
+            if (isPaused) statusMusicPlayer.pause()
+            else statusMusicPlayer.resume()
+        }
+    }
 
     LaunchedEffect(current.id, current.statusType) {
         videoFile = null
+        isHolding = false
         if (isMine) {
             viewModel.observeStatusViews(current)
         } else {
@@ -643,8 +770,8 @@ private fun FullscreenStoryViewer(
         }
     }
 
-    LaunchedEffect(index, isTyping, videoLoading, showViewersSheet) {
-        if (!isTyping && !videoLoading && !showViewersSheet) {
+    LaunchedEffect(index, isPaused, videoLoading) {
+        if (!isPaused && !videoLoading) {
             while (progress < 1f) {
                 delay(60L)
                 progress += if (current.statusType == "video") 0.004f else 0.012f
@@ -676,14 +803,32 @@ private fun FullscreenStoryViewer(
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .imePadding()
                 .pointerInput(index, stories.size) {
-                    detectTapGestures { offset ->
-                        if (offset.x < size.width / 3f) {
-                            if (index > 0) { index--; progress = 0f }
-                        } else if (offset.x > size.width * 2f / 3f) {
-                            if (index < stories.lastIndex) { index++; progress = 0f }
-                            else onDismiss()
+                    var didHold = false
+                    detectTapGestures(
+                        onPress = {
+                            didHold = false
+                            val holdJob = viewerScope.launch {
+                                delay(120L)
+                                didHold = true
+                                isHolding = true
+                            }
+                            tryAwaitRelease()
+                            holdJob.cancel()
+                            isHolding = false
+                        },
+                        onTap = { offset ->
+                            if (didHold) {
+                                didHold = false
+                                return@detectTapGestures
+                            }
+                            if (offset.x < size.width / 3f) {
+                                if (index > 0) { index--; progress = 0f }
+                            } else if (offset.x > size.width * 2f / 3f) {
+                                if (index < stories.lastIndex) { index++; progress = 0f }
+                                else onDismiss()
+                            }
                         }
-                    }
+                    )
                 }
         ) {
             // Optional Photo background
@@ -700,7 +845,7 @@ private fun FullscreenStoryViewer(
                                 setVideoURI(android.net.Uri.fromFile(vf))
                                 setOnPreparedListener { mp ->
                                     mp.isLooping = true
-                                    start()
+                                    if (!latestIsPaused) start()
                                 }
                             }
                         },
@@ -708,7 +853,13 @@ private fun FullscreenStoryViewer(
                             if (vv.tag != vf.absolutePath) {
                                 vv.tag = vf.absolutePath
                                 vv.setVideoURI(android.net.Uri.fromFile(vf))
-                                vv.start()
+                                if (!isPaused) vv.start()
+                            } else {
+                                if (isPaused && vv.isPlaying) {
+                                    vv.pause()
+                                } else if (!isPaused && !videoLoading && !vv.isPlaying) {
+                                    vv.start()
+                                }
                             }
                         },
                         modifier = Modifier.fillMaxSize().align(Alignment.Center)
@@ -794,19 +945,75 @@ private fun FullscreenStoryViewer(
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(current.authorName, style = MaterialTheme.typography.titleMedium, color = Color.White)
-                        Text(
-                            formatRemaining(current),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.72f)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                formatRemaining(current),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.72f)
+                            )
+                            if (isHolding) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                    modifier = Modifier.testTag("status_paused_badge")
+                                ) {
+                                    Text(
+                                        text = "Paused",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                     if (isMine) {
                         IconButton(onClick = { onDelete(current) }) {
                             Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete status", tint = Color.White)
                         }
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = {
+                        statusMusicPlayer.stop()
+                        onDismiss()
+                    }) {
                         Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
+                    }
+                }
+
+                // Floating Now Playing pill when Status includes a music clip
+                if (current.hasMusic) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        onClick = { musicMuted = !musicMuted },
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color.Black.copy(alpha = 0.58f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        modifier = Modifier.testTag("status_now_playing_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Outlined.MusicNote, null, tint = Color(0xFFEF4444), modifier = Modifier.size(15.dp))
+                            Text(
+                                text = current.musicTitle.ifBlank { "Status Music" },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                if (musicMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                                contentDescription = if (musicMuted) "Unmute music" else "Mute music",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -852,6 +1059,7 @@ private fun FullscreenStoryViewer(
                                 modifier = Modifier
                                     .clickable {
                                         burstEmoji = emoji
+                                        viewModel.recordStatusView(current, reactionEmoji = emoji)
                                         onSendReactionOrReply(current, "$emoji (reacted to your status)")
                                     }
                                     .padding(4.dp)
@@ -896,44 +1104,115 @@ private fun FullscreenStoryViewer(
 
     if (showViewersSheet) {
         val c = LinkoThemeTokens.colors
+        val reactionCount = statusViews.count { it.reactionEmoji.isNotBlank() }
+        val filteredViews = remember(statusViews, viewerSearch) {
+            val q = viewerSearch.trim().lowercase()
+            if (q.isBlank()) statusViews
+            else statusViews.filter {
+                it.viewerName.lowercase().contains(q) || it.viewerHandle.lowercase().contains(q)
+            }
+        }
         AlertDialog(
-            onDismissRequest = { showViewersSheet = false },
+            onDismissRequest = {
+                viewerSearch = ""
+                showViewersSheet = false
+            },
             containerColor = c.surface,
-            title = { Text("Seen by ${statusViews.size}", color = c.textPrimary) },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Viewer Insights", color = c.textPrimary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = c.surfaceHigh,
+                            border = BorderStroke(1.dp, c.border)
+                        ) {
+                            Text(
+                                "${statusViews.size} views",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.textPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = c.accentSoft,
+                            border = BorderStroke(1.dp, c.accent.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                "$reactionCount reactions",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.accent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            },
             text = {
-                if (statusViews.isEmpty()) {
-                    Text("No views yet.", color = c.textSecondary)
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        statusViews.forEach { v ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                LinkoAvatar(
-                                    displayName = v.viewerName,
-                                    colorHex = v.viewerColor,
-                                    size = 36.dp,
-                                    avatarBase64 = storyAvatars[v.viewerUid]
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(v.viewerName, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
-                                    Text("@${v.viewerHandle}", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (statusViews.size >= 2) {
+                        OutlinedTextField(
+                            value = viewerSearch,
+                            onValueChange = { viewerSearch = it },
+                            placeholder = { Text("Search viewers…") },
+                            leadingIcon = { Icon(Icons.Outlined.Search, null, Modifier.size(18.dp)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("status_viewer_search_input")
+                        )
+                    }
+                    if (filteredViews.isEmpty()) {
+                        Text(
+                            if (statusViews.isEmpty()) "No views yet." else "No matching viewers.",
+                            color = c.textSecondary
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            filteredViews.forEach { v ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    LinkoAvatar(
+                                        displayName = v.viewerName,
+                                        colorHex = v.viewerColor,
+                                        size = 38.dp,
+                                        avatarBase64 = storyAvatars[v.viewerUid]
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(v.viewerName, style = MaterialTheme.typography.titleSmall, color = c.textPrimary)
+                                            if (v.reactionEmoji.isNotBlank()) {
+                                                Text(v.reactionEmoji, fontSize = 15.sp)
+                                            }
+                                        }
+                                        Text("@${v.viewerHandle}", style = MaterialTheme.typography.labelSmall, color = c.textSecondary)
+                                    }
+                                    Text(
+                                        v.viewedAt?.toDate()?.let {
+                                            java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(it)
+                                        }.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.textTertiary
+                                    )
                                 }
-                                Text(
-                                    v.viewedAt?.toDate()?.let {
-                                        java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(it)
-                                    }.orEmpty(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.textTertiary
-                                )
                             }
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showViewersSheet = false }) { Text("Close", color = c.textSecondary) }
+                TextButton(onClick = {
+                    viewerSearch = ""
+                    showViewersSheet = false
+                }) { Text("Close", color = c.textSecondary) }
             }
         )
     }

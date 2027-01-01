@@ -241,6 +241,20 @@ class LinkoTonePlayer {
         segmentLoopRunnable = null
     }
 
+    fun pause() {
+        val mp = mediaPlayer ?: return
+        runCatching {
+            if (mp.isPlaying) mp.pause()
+        }
+    }
+
+    fun resume() {
+        val mp = mediaPlayer ?: return
+        runCatching {
+            if (!mp.isPlaying) mp.start()
+        }
+    }
+
     fun stop() {
         cancelFade()
         val mp = mediaPlayer
